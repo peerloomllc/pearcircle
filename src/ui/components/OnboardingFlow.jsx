@@ -16,6 +16,7 @@
 import { useEffect, useState } from 'react'
 import { colors, typography, spacing, radius } from '../theme.js'
 import { RestoreBackupFlow } from './BackupSection.jsx'
+import { CircleMap, SleepingShare, InviteCircle } from './SetupPictures.jsx'
 
 // main.jsx assigns window.pear after this module is imported, so we
 // must resolve through window at call time. Mirrors App.jsx's proxy.
@@ -76,12 +77,12 @@ export function OnboardingFlow ({ profile, battery = { supported: null, exempt: 
       <div style={card}>
         {step === 0 && (
           <>
-            <div style={{ fontSize: 56, lineHeight: 1, marginTop: spacing.sm }}>📍</div>
+            <CircleMap />
             <div style={{ ...typography.heading, color: colors.text.primary, textAlign: 'center' }}>
               Welcome to PearCircle
             </div>
             <div style={{ ...typography.body, color: colors.text.secondary, lineHeight: 1.6, textAlign: 'center' }}>
-              Private location sharing with the people you trust. No accounts, no tracking, no subscriptions - your location lives only on the devices in your circles.
+              Share where you are with the people you trust. No account, no tracking and no subscription. Your location goes only to the phones in your circles.
             </div>
             <button style={primaryBtn} onClick={() => setStep(1)}>Get started</button>
             <button style={textBtn} onClick={() => setStep('restore')}>Restore from a backup</button>
@@ -123,25 +124,26 @@ export function OnboardingFlow ({ profile, battery = { supported: null, exempt: 
 
         {step === 2 && (
           <>
-            <div style={{ fontSize: 56, lineHeight: 1, marginTop: spacing.sm }}>🔋</div>
+            <SleepingShare />
             <div style={{ ...typography.heading, color: colors.text.primary, textAlign: 'center' }}>
-              Keep sharing alive
+              Keep sharing while your phone sleeps
             </div>
             <div style={{ ...typography.body, color: colors.text.secondary, lineHeight: 1.6, textAlign: 'center' }}>
-              Android pauses background apps to save battery. PearCircle needs an exemption to keep your circle in sync while your phone is idle.
+              Android pauses apps in the background to save battery. Allow PearCircle to keep running, or your pin stops moving on everyone else's map once your phone has been idle for a while.
             </div>
-            <button style={primaryBtn} onClick={requestBatteryExempt}>Disable battery optimization</button>
+            <button style={primaryBtn} onClick={requestBatteryExempt}>Allow background running</button>
             <button style={textBtn} onClick={() => setStep(3)}>Skip for now</button>
           </>
         )}
 
         {step === 3 && (
           <>
+            <InviteCircle />
             <div style={{ ...typography.heading, color: colors.text.primary, textAlign: 'center' }}>
               Start sharing
             </div>
             <div style={{ ...typography.body, color: colors.text.secondary, lineHeight: 1.6, textAlign: 'center' }}>
-              Create a new circle to invite people, or join one with an invite link or QR code.
+              Start a circle and send its invite link or QR code to the people you want in it. Or join someone else's circle with the invite they sent you.
             </div>
             <button style={primaryBtn} onClick={handleCreate}>Start a new circle</button>
             <button style={secondaryBtn} onClick={handleJoin}>I have an invite</button>
@@ -162,6 +164,8 @@ const scrim = {
 
 const card = {
   width: '100%', maxWidth: 380,
+  // The pictures make the card taller; scroll inside it on a short screen.
+  maxHeight: '100%', overflowY: 'auto', boxSizing: 'border-box',
   background: colors.surface.card,
   borderRadius: radius.lg,
   padding: `${spacing.lg + 8}px ${spacing.lg}px`,
