@@ -6084,6 +6084,10 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
           motion). See the background-trip investigation, 2026-07. */}
       <Collapsible title='Sharing' icon={Broadcast} open={openSection === 'sharing'} onToggle={() => toggleSection('sharing')} maxHeight='2400px'>
         <LocationSharingSection active={active && openSection === 'sharing'} sharing={sharing} setSharingForCircle={setSharingForCircle} s={s} />
+        <div style={{ borderTop: `1px solid ${colors.divider}`, marginTop: spacing.base, paddingTop: spacing.base }}>
+          <p style={{ ...subLabel, marginTop: 0 }}>End a trip after a stop of</p>
+          <TripSplitSection />
+        </div>
       </Collapsible>
 
       {/* Notifications: trip-finished alerts (iPhones still receive trips
@@ -6495,6 +6499,56 @@ function DistanceUnitSection ({ unit, onChange }) {
       <div style={{ display: 'flex', gap: spacing.sm }}>
         {btn('Kilometers', 'km')}
         {btn('Miles', 'miles')}
+      </div>
+    </>
+  )
+}
+
+// How long a stop can last before the trip ends (GitHub #291). The worklet is
+// the source of truth (_tripCooldownMs in src/bare.js) and sends the choices,
+// so the two can't disagree about what's valid.
+function TripSplitSection () {
+  const [minutes, setMinutes] = useState(5)
+  const [choices, setChoices] = useState([5, 15, 30, 60])
+  useEffect(() => {
+    pear.call('tripSplit:get').then((r) => {
+      if (r && typeof r.minutes === 'number') setMinutes(r.minutes)
+      if (r && Array.isArray(r.choices) && r.choices.length > 0) setChoices(r.choices)
+    }).catch(() => {})
+    pear.on('tripSplit:changed', (data) => {
+      if (data && typeof data.minutes === 'number') setMinutes(data.minutes)
+    })
+  }, [])
+  const pick = useCallback(async (value) => {
+    if (value === minutes) return
+    try {
+      const r = await pear.call('tripSplit:set', { minutes: value })
+      if (r && r.ok) setMinutes(value)
+    } catch {}
+  }, [minutes])
+  const label = (m) => (m >= 60 ? `${m / 60} hr` : `${m} min`)
+  return (
+    <>
+      <p style={{ ...typography.caption, color: colors.text.secondary, marginTop: 0, marginBottom: spacing.sm }}>
+        Shorter stops, like a red light or a coffee, stay part of the same trip.
+      </p>
+      <div style={{ display: 'flex', gap: spacing.sm }}>
+        {choices.map((m) => (
+          <button
+            key={m}
+            onClick={() => pick(m)}
+            style={{
+              flex: 1, padding: '10px', borderRadius: radius.sm,
+              background: minutes === m ? colors.primary : 'transparent',
+              color: minutes === m ? colors.text.onPrimary : colors.text.primary,
+              border: `1px solid ${minutes === m ? colors.primary : colors.border}`,
+              cursor: 'pointer',
+              fontFamily: typography.fontFamily, fontWeight: 400, fontSize: 14,
+            }}
+          >
+            {label(m)}
+          </button>
+        ))}
       </div>
     </>
   )

@@ -24,7 +24,17 @@ const { haversineMeters } = require('./geofence')
 
 const TRIP_START_THRESHOLD_MPS = 4         // walking-fast threshold; same as motion's driving cutoff
 const TRIP_ARMING_DURATION_MS = 30_000     // sustain motion this long before counting as a trip
-const TRIP_COOLDOWN_DURATION_MS = 5 * 60_000 // tolerate this much idle mid-trip before ending
+const TRIP_COOLDOWN_DURATION_MS = 5 * 60_000 // default: tolerate this much idle mid-trip before ending
+// The stop lengths a person can pick in Settings (GitHub #291: a drink stop or a
+// long red light split one drive into several trips at 5 minutes).
+const TRIP_COOLDOWN_CHOICES_MS = [5, 15, 30, 60].map((m) => m * 60_000)
+
+// The idle window to use: the caller's choice when it is one we offer, else the
+// default. Keeps a bad stored value from ending trips instantly or never.
+function cooldownMsOf (opts) {
+  const ms = opts && opts.cooldownMs
+  return TRIP_COOLDOWN_CHOICES_MS.includes(ms) ? ms : TRIP_COOLDOWN_DURATION_MS
+}
 const TRIP_MIN_DURATION_MS = 60_000        // discard trips shorter than 1 minute
 const TRIP_MIN_DISTANCE_M = 100            // discard trips shorter than 100m
 
@@ -78,7 +88,7 @@ function polylineDistanceMeters (polyline) {
 // record when this step caused the trip to end (caller persists it),
 // otherwise null. State is freshly returned each call so callers can
 // freely overwrite their stored reference.
-function stepTrip (state, { lat, lon, ts, speed }) {
+function stepTrip (state, { lat, lon, ts, speed }, opts) {
   if (typeof lat !== 'number' || typeof lon !== 'number' || typeof ts !== 'number') {
     return { state, completed: null }
   }
@@ -149,7 +159,7 @@ function stepTrip (state, { lat, lon, ts, speed }) {
           completed: null,
         }
       }
-      if (ts - state.cooldownStartTs >= TRIP_COOLDOWN_DURATION_MS) {
+      if (ts - state.cooldownStartTs >= cooldownMsOf(opts)) {
         const endTs = state.cooldownStartTs
         const distanceMeters = polylineDistanceMeters(state.polyline)
         const durationMs = endTs - state.startTs
@@ -192,10 +202,10 @@ function lastActivityTs (state) {
 // Pure and ts-driven, so replaying the native durable fix log reconstructs the
 // exact same trip(s) the live path would have, across worklet lifetimes. The
 // caller persists each completed trip and checkpoints the returned state.
-function replayTrip (state, fixes) {
+function replayTrip (state, fixes, opts) {
   const completed = []
   for (const fix of fixes) {
-    const r = stepTrip(state, fix)
+    const r = stepTrip(state, fix, opts)
     state = r.state
     if (r.completed) completed.push(r.completed)
   }
@@ -211,9 +221,9 @@ function replayTrip (state, fixes) {
 // keep accumulating on the next wake. This is what lets a trip that spans
 // several disjoint background wakes actually finalize on a later one, rather
 // than waiting for a coincidental post-cooldown fix to arrive.
-function settleStaleTrip (state, nowTs) {
+function settleStaleTrip (state, nowTs, opts) {
   const last = lastActivityTs(state)
-  if (last == null || nowTs - last < TRIP_COOLDOWN_DURATION_MS) {
+  if (last == null || nowTs - last < cooldownMsOf(opts)) {
     return { state, completed: null }
   }
   // Arming never promoted to a real trip: just reset.
@@ -252,6 +262,7 @@ module.exports = {
   TRIP_START_THRESHOLD_MPS,
   TRIP_ARMING_DURATION_MS,
   TRIP_COOLDOWN_DURATION_MS,
+  TRIP_COOLDOWN_CHOICES_MS,
   TRIP_MIN_DURATION_MS,
   TRIP_MIN_DISTANCE_M,
 }
