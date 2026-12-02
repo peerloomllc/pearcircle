@@ -6529,7 +6529,7 @@ function TripSplitSection () {
   const label = (m) => (m >= 60 ? `${m / 60} hr` : `${m} min`)
   return (
     <>
-      <p style={{ ...typography.caption, color: colors.text.secondary, marginTop: 0, marginBottom: spacing.sm }}>
+      <p style={{ ...typography.caption, color: colors.text.secondary, marginTop: 0, marginBottom: spacing.sm, textAlign: 'center' }}>
         Shorter stops, like a red light or a coffee, stay part of the same trip.
       </p>
       <div style={{ display: 'flex', gap: spacing.sm }}>
