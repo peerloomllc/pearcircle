@@ -238,3 +238,60 @@ describe('polylineDistanceMeters', () => {
     expect(d).toBeLessThan(230)
   })
 })
+
+describe('trip split wait (GitHub #291)', () => {
+  const { settleStaleTrip, TRIP_COOLDOWN_CHOICES_MS } = require('../src/lib/trip')
+
+  // A drive long enough to keep, then a stop that starts at the returned ts.
+  function driveThenStop () {
+    let s = newTripState()
+    let ts = 0
+    s = stepTrip(s, pointAt(0, ts, 5)).state
+    ts += TRIP_ARMING_DURATION_MS
+    s = stepTrip(s, pointAt(1, ts, 5)).state
+    ts += TRIP_MIN_DURATION_MS
+    s = stepTrip(s, pointAt(2, ts, 5)).state
+    ts += 1000
+    s = stepTrip(s, pointAt(3, ts, 0)).state
+    expect(s.phase).toBe('cooldown')
+    return { s, ts }
+  }
+
+  test('a 10 minute stop keeps one trip when the wait is 15 minutes', () => {
+    const opts = { cooldownMs: 15 * 60_000 }
+    let { s, ts } = driveThenStop()
+    ts += 10 * 60_000
+    let r = stepTrip(s, pointAt(3, ts, 0), opts)
+    expect(r.completed).toBeNull()
+    expect(r.state.phase).toBe('cooldown')
+    r = stepTrip(r.state, pointAt(4, ts + 1000, 5), opts)
+    expect(r.state.phase).toBe('active')
+    // The same stop ends the trip at the default 5 minutes.
+    const d = driveThenStop()
+    expect(stepTrip(d.s, pointAt(3, d.ts + 10 * 60_000, 0)).completed).not.toBeNull()
+  })
+
+  test('the trip ends once the chosen wait passes', () => {
+    const opts = { cooldownMs: 30 * 60_000 }
+    const { s, ts } = driveThenStop()
+    const r = stepTrip(s, pointAt(3, ts + 30 * 60_000, 0), opts)
+    expect(r.completed).not.toBeNull()
+    expect(r.completed.endTs).toBe(ts)
+  })
+
+  test('settling a stale trip uses the chosen wait', () => {
+    const opts = { cooldownMs: 60 * 60_000 }
+    const { s, ts } = driveThenStop()
+    expect(settleStaleTrip(s, ts + 20 * 60_000, opts).completed).toBeNull()
+    expect(settleStaleTrip(s, ts + 60 * 60_000, opts).completed).not.toBeNull()
+  })
+
+  test('a value we do not offer falls back to the default', () => {
+    expect(TRIP_COOLDOWN_CHOICES_MS).toContain(TRIP_COOLDOWN_DURATION_MS)
+    const { s, ts } = driveThenStop()
+    for (const cooldownMs of [0, 1, -5, 999 * 60_000, NaN, '15']) {
+      const r = stepTrip(s, pointAt(3, ts + TRIP_COOLDOWN_DURATION_MS, 0), { cooldownMs })
+      expect(r.completed).not.toBeNull()
+    }
+  })
+})

@@ -88,7 +88,7 @@ const { repairEscalated: repairValueEscalated, recordRepairFailure, shouldRetryS
 const { shouldSwallowFault, parseConflictLog } = require('./lib/conflictSeatbelt')
 const { writerRewindStatus } = require('./lib/rewindGuard')
 const { handleNetworkChange } = require('./lib/networkChange')
-const { newTripState, stepTrip, replayTrip, settleStaleTrip, lastActivityTs, isKnownSpeed, polylineDistanceMeters, TRIP_MIN_DURATION_MS, TRIP_MIN_DISTANCE_M } = require('./lib/trip')
+const { newTripState, stepTrip, replayTrip, settleStaleTrip, lastActivityTs, isKnownSpeed, polylineDistanceMeters, TRIP_MIN_DURATION_MS, TRIP_MIN_DISTANCE_M, TRIP_COOLDOWN_DURATION_MS, TRIP_COOLDOWN_CHOICES_MS } = require('./lib/trip')
 const { nextEmittedMode, MODE_BOOT_GRACE_MS } = require('./lib/locationMode')
 const { padTripStartTs, tripApplyDecision, shouldReplicateTrip, mergeTripStreams } = require('./lib/tripWire')
 const { TRIP_RETENTION_MS, MAX_TRIPS_PER_MEMBER, tripIsExpired } = require('./lib/tripRetention')
@@ -639,6 +639,12 @@ const MEMBER_NOTIF_FRESHNESS_MS = 10 * 60 * 1000
 // Persisted in _localDb under `tripNotifications`; loaded on init below.
 let _tripNotificationsEnabled = true
 
+// User pref (GitHub #291): how long a stop can last before the trip ends.
+// Persisted in _localDb under `tripSplit`; loaded on init before the trip
+// checkpoint is restored, so a restored trip is settled with the same window.
+let _tripCooldownMs = TRIP_COOLDOWN_DURATION_MS
+function tripOpts () { return { cooldownMs: _tripCooldownMs } }
+
 // Low-battery alerts for circle MEMBERS ("Jane's phone is at 12%"). Decision
 // rules live in src/lib/batteryAlert.js; this owns the pref, the durable
 // already-alerted set and the emit.
@@ -890,7 +896,7 @@ function armTripSettleTimer () {
     _tripSettleTimer = null
     try {
       const prevPhase = _tripState.phase
-      const settled = settleStaleTrip(_tripState, Date.now())
+      const settled = settleStaleTrip(_tripState, Date.now(), tripOpts())
       if (settled.state !== _tripState) {
         _tripState = settled.state
         traceTrip('settle-timer', { from: prevPhase, completed: !!settled.completed }, true)
@@ -2434,6 +2440,21 @@ const handlers = {
     return { ok: true, enabled }
   },
 
+  'tripSplit:get': async () => {
+    if (!_initialized) throw new Error('worklet not initialized')
+    return { minutes: _tripCooldownMs / 60_000, choices: TRIP_COOLDOWN_CHOICES_MS.map((ms) => ms / 60_000) }
+  },
+
+  'tripSplit:set': async ({ minutes } = {}) => {
+    if (!_initialized) throw new Error('worklet not initialized')
+    const ms = minutes * 60_000
+    if (!TRIP_COOLDOWN_CHOICES_MS.includes(ms)) throw new Error('minutes must be one of the offered choices')
+    await _localDb.put('tripSplit', { minutes, setAt: Date.now() })
+    _tripCooldownMs = ms
+    send({ event: 'tripSplit:changed', data: { minutes } })
+    return { ok: true, minutes }
+  },
+
   'batteryAlerts:get': async () => {
     if (!_initialized) throw new Error('worklet not initialized')
     return {
@@ -2657,7 +2678,7 @@ const handlers = {
       // the cooldown-elapse fix never arrived; settle the stale trip before this
       // fresh fix resumes it as one giant trip spanning the gap (proposal
       // 2026-07-18, Part C). A no-op when the trip is still live or idle.
-      const staleSettle = settleStaleTrip(_tripState, stamp)
+      const staleSettle = settleStaleTrip(_tripState, stamp, tripOpts())
       _tripState = staleSettle.state
       if (staleSettle.completed) await finalizeCompletedTrip(staleSettle.completed)
       const prevState = _tripState
@@ -2675,7 +2696,7 @@ const handlers = {
       if (skip && prevPhase !== 'idle') {
         traceTrip('fix-skip', { reason: skip, ph: prevPhase, acc: Number.isFinite(accuracy) ? Math.round(accuracy) : null }, true)
       }
-      const r = stepTrip(_tripState, { lat, lon, ts: stamp, speed: sp })
+      const r = stepTrip(_tripState, { lat, lon, ts: stamp, speed: sp }, tripOpts())
       _tripState = r.state
       _tripFixesSinceCheckpoint++
       // Only a fix the machine actually acted on advances the consumed mark. A
@@ -3149,7 +3170,7 @@ async function hydrateTripCheckpoint () {
     const rec = await _localDb.get(tripCheckpointKey())
     const saved = rec?.value?.state
     if (!saved || typeof saved.phase !== 'string' || saved.phase === 'idle') return
-    const { state, completed } = settleStaleTrip(saved, Date.now())
+    const { state, completed } = settleStaleTrip(saved, Date.now(), tripOpts())
     _tripState = state
     traceTrip('hydrate', { phase: saved.phase, to: state.phase, finalized: !!completed }, true)
     if (completed) await finalizeCompletedTrip(completed)
@@ -3219,12 +3240,12 @@ async function drainTripFixes (fixes) {
       (cursor == null || f.ts > cursor))
     .sort((a, b) => a.ts - b.ts)
   if (fresh.length === 0) return { drained: 0, trips: 0, cursor }
-  const { state, completed } = replayTrip(_tripState, fresh)
+  const { state, completed } = replayTrip(_tripState, fresh, tripOpts())
   _tripState = state
   for (const c of completed) await finalizeCompletedTrip(c)
   // The buffered span may END the drive without a trailing post-cooldown fix;
   // settle so it finalizes on this wake instead of waiting for a coincidence.
-  const settled = settleStaleTrip(_tripState, Date.now())
+  const settled = settleStaleTrip(_tripState, Date.now(), tripOpts())
   _tripState = settled.state
   if (settled.completed) await finalizeCompletedTrip(settled.completed)
   await persistTripCheckpoint()
@@ -8656,6 +8677,13 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   try {
     const row = await _localDb.get('tripNotifications')
     if (row?.value?.enabled === false) _tripNotificationsEnabled = false
+  } catch {}
+
+  // Trip split wait. Missing row or a value we no longer offer = the default.
+  try {
+    const row = await _localDb.get('tripSplit')
+    const ms = row?.value?.minutes * 60_000
+    if (TRIP_COOLDOWN_CHOICES_MS.includes(ms)) _tripCooldownMs = ms
   } catch {}
 
   // Durable peer-trip notification dedup + first-run baseline (proposal
