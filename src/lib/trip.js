@@ -36,6 +36,7 @@ function cooldownMsOf (opts) {
   return TRIP_COOLDOWN_CHOICES_MS.includes(ms) ? ms : TRIP_COOLDOWN_DURATION_MS
 }
 const TRIP_MIN_DURATION_MS = 60_000        // discard trips shorter than 1 minute
+const SHARED_ROUTE_TOLERANCE_M = 10            // shared routes keep every point more than 10 m off the line
 const TRIP_MIN_DISTANCE_M = 100            // discard trips shorter than 100m
 
 function newTripState () {
@@ -251,7 +252,53 @@ function settleStaleTrip (state, nowTs, opts) {
   }
 }
 
+// The route stored with a SHARED trip (proposals/2026-12-02-smaller-shared-trips.md).
+// Every shared trip stays in each member's append-only store forever, so the
+// route is thinned before it is signed: Douglas-Peucker drops every point that
+// lies within toleranceMeters of the line between the points kept around it,
+// then lat/lon are rounded to 5 decimals (about 1 m). First and last points are
+// always kept and the [lat, lon, ts] shape is unchanged, so older app versions
+// read the result as before. Distances are measured on a flat projection around
+// the route's first point, which is accurate to well under a metre at trip scale.
+const ROUTE_DECIMALS = 1e5
+
+function simplifyRoute (polyline, toleranceMeters) {
+  if (!Array.isArray(polyline)) return polyline
+  const pts = polyline.filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+  const round = (p) => [Math.round(p[0] * ROUTE_DECIMALS) / ROUTE_DECIMALS, Math.round(p[1] * ROUTE_DECIMALS) / ROUTE_DECIMALS, ...p.slice(2)]
+  if (pts.length <= 2) return pts.map(round)
+  const mPerDegLat = 111320
+  const mPerDegLon = mPerDegLat * Math.cos(pts[0][0] * Math.PI / 180)
+  const xy = pts.map((p) => [(p[1] - pts[0][1]) * mPerDegLon, (p[0] - pts[0][0]) * mPerDegLat])
+  const offLine = (k, i, j) => {
+    const [px, py] = xy[k]; const [ax, ay] = xy[i]; const [bx, by] = xy[j]
+    const dx = bx - ax; const dy = by - ay; const len2 = dx * dx + dy * dy
+    let t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0
+    t = Math.max(0, Math.min(1, t))
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy)
+  }
+  const keep = new Uint8Array(pts.length)
+  keep[0] = 1
+  keep[pts.length - 1] = 1
+  const stack = [[0, pts.length - 1]]
+  while (stack.length > 0) {
+    const [i, j] = stack.pop()
+    let far = -1
+    let farD = 0
+    for (let k = i + 1; k < j; k++) {
+      const d = offLine(k, i, j)
+      if (d > farD) { farD = d; far = k }
+    }
+    if (farD > toleranceMeters) {
+      keep[far] = 1
+      stack.push([i, far], [far, j])
+    }
+  }
+  return pts.filter((_, k) => keep[k]).map(round)
+}
+
 module.exports = {
+  simplifyRoute,
   newTripState,
   stepTrip,
   replayTrip,
@@ -263,6 +310,7 @@ module.exports = {
   TRIP_ARMING_DURATION_MS,
   TRIP_COOLDOWN_DURATION_MS,
   TRIP_COOLDOWN_CHOICES_MS,
+  SHARED_ROUTE_TOLERANCE_M,
   TRIP_MIN_DURATION_MS,
   TRIP_MIN_DISTANCE_M,
 }

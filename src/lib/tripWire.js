@@ -2,6 +2,8 @@
 // 2026-05-10). bare.js delegates the per-row decisions to these so
 // they can be exercised without standing up a real autobase + view.
 
+const { simplifyRoute, SHARED_ROUTE_TOLERANCE_M } = require('./trip')
+
 const FUTURE_TS_TOLERANCE_MS = 5 * 60 * 1000
 
 // Fixed-width key suffix so lexicographic prefix scans return
@@ -115,7 +117,25 @@ function mergeTripStreams ({ localTrips = [], circleTrips = [], limit } = {}) {
   return typeof limit === 'number' && limit > 0 ? sorted.slice(0, limit) : sorted
 }
 
+// The unsigned value written under trip:{pubkey}:{startTs} in each circle.
+// The route is simplified to SHARED_ROUTE_TOLERANCE_M and rounded
+// (proposals/2026-12-02-smaller-shared-trips.md); distance, duration and top
+// speed come from the full route the local copy keeps.
+function sharedTripValue (pubkey, trip) {
+  return {
+    pubkey,
+    startTs: trip.startTs,
+    endTs: trip.endTs,
+    polyline: simplifyRoute(trip.polyline, SHARED_ROUTE_TOLERANCE_M),
+    distanceMeters: trip.distanceMeters,
+    durationMs: trip.durationMs,
+    maxSpeedMps: trip.maxSpeedMps,
+    v: 1,
+  }
+}
+
 module.exports = {
+  sharedTripValue,
   FUTURE_TS_TOLERANCE_MS,
   padTripStartTs,
   tripApplyDecision,

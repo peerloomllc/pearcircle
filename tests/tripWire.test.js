@@ -238,3 +238,88 @@ describe('mergeTripStreams (view-layer dedup by startTs)', () => {
     expect(merged[0].startTs).toBe(2000)
   })
 })
+
+describe('smaller shared trips (proposal 2026-12-02)', () => {
+  const { simplifyRoute } = require('../src/lib/trip')
+  const { sharedTripValue } = require('../src/lib/tripWire')
+  const { haversineMeters } = require('../src/lib/geofence')
+
+  // Metres to degrees near lat 40.
+  const LAT = 40.7
+  const dLat = (m) => m / 111320
+  const dLon = (m) => m / (111320 * Math.cos(LAT * Math.PI / 180))
+  const at = (eastM, northM, ts = 0) => [LAT + dLat(northM), -74 + dLon(eastM), ts]
+
+  // Distance in metres from point p to segment a-b.
+  function offSegment (p, a, b) {
+    const P = (q) => [(q[1] + 74) / dLon(1), (q[0] - LAT) / dLat(1)]
+    const [px, py] = P(p); const [ax, ay] = P(a); const [bx, by] = P(b)
+    const dx = bx - ax; const dy = by - ay; const L = dx * dx + dy * dy
+    const t = L ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L)) : 0
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy)
+  }
+
+  test('a straight line drops to its two ends', () => {
+    const line = []
+    for (let i = 0; i <= 100; i++) line.push(at(i * 10, 0, i * 1000))
+    const out = simplifyRoute(line, 10)
+    expect(out).toHaveLength(2)
+    expect(out[0][2]).toBe(0)
+    expect(out[1][2]).toBe(100_000)
+  })
+
+  test('a right-angle turn keeps its corner', () => {
+    const route = []
+    for (let i = 0; i <= 50; i++) route.push(at(i * 10, 0, i))
+    for (let i = 1; i <= 50; i++) route.push(at(500, i * 10, 50 + i))
+    const out = simplifyRoute(route, 10)
+    expect(out).toHaveLength(3)
+    expect(out[1][2]).toBe(50)
+  })
+
+  test('no dropped point is more than 10 m from the kept route', () => {
+    let seed = 3
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const route = []
+    let x = 0; let y = 0; let hd = 0
+    for (let i = 0; i < 2000; i++) {
+      hd += (rnd() - 0.5) * 0.3
+      x += 12 * Math.cos(hd); y += 12 * Math.sin(hd)
+      route.push(at(x + (rnd() - 0.5) * 6, y + (rnd() - 0.5) * 6, i * 1000))
+    }
+    const out = simplifyRoute(route, 10)
+    expect(out.length).toBeLessThan(route.length / 3)
+    expect(out[0][2]).toBe(route[0][2])
+    expect(out[out.length - 1][2]).toBe(route[route.length - 1][2])
+    // Walk the original points against the kept segment around each by time.
+    let seg = 0
+    for (const p of route) {
+      while (seg < out.length - 2 && out[seg + 1][2] < p[2]) seg++
+      // +1.5 m for the 5-decimal rounding of the kept points.
+      expect(offSegment(p, out[seg], out[seg + 1])).toBeLessThanOrEqual(11.5)
+    }
+  })
+
+  test('points are rounded to 5 decimals and keep their time', () => {
+    const out = simplifyRoute([[40.123456789, -74.987654321, 1764600000123], [40.2, -74.1, 1764600060456]], 10)
+    expect(out).toEqual([[40.12346, -74.98765, 1764600000123], [40.2, -74.1, 1764600060456]])
+  })
+
+  test('empty, single-point and bad input', () => {
+    expect(simplifyRoute([], 10)).toEqual([])
+    expect(simplifyRoute([[40.1, -74.1, 5]], 10)).toEqual([[40.1, -74.1, 5]])
+    expect(simplifyRoute(undefined, 10)).toBeUndefined()
+    expect(simplifyRoute([[40.1, -74.1, 1], null, ['x', 1], [40.2, -74.2, 2]], 10)).toEqual([[40.1, -74.1, 1], [40.2, -74.2, 2]])
+  })
+
+  test('the shared value carries the short route and the full-route figures', () => {
+    const polyline = []
+    for (let i = 0; i <= 100; i++) polyline.push(at(i * 10, 0, 1000 + i * 1000))
+    const trip = { startTs: 1000, endTs: 101_000, polyline, distanceMeters: 1000, durationMs: 100_000, maxSpeedMps: 11 }
+    const v = sharedTripValue('ab', trip)
+    expect(v).toEqual({ pubkey: 'ab', startTs: 1000, endTs: 101_000, polyline: expect.any(Array), distanceMeters: 1000, durationMs: 100_000, maxSpeedMps: 11, v: 1 })
+    expect(v.polyline).toHaveLength(2)
+    expect(trip.polyline).toHaveLength(101) // the local copy is untouched
+    expect(Math.abs(haversineMeters(v.polyline[0][0], v.polyline[0][1], v.polyline[1][0], v.polyline[1][1]) - 1000)).toBeLessThan(2)
+  })
+})
