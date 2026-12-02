@@ -90,7 +90,7 @@ const { writerRewindStatus } = require('./lib/rewindGuard')
 const { handleNetworkChange } = require('./lib/networkChange')
 const { newTripState, stepTrip, replayTrip, settleStaleTrip, lastActivityTs, isKnownSpeed, polylineDistanceMeters, TRIP_MIN_DURATION_MS, TRIP_MIN_DISTANCE_M, TRIP_COOLDOWN_DURATION_MS, TRIP_COOLDOWN_CHOICES_MS } = require('./lib/trip')
 const { nextEmittedMode, MODE_BOOT_GRACE_MS } = require('./lib/locationMode')
-const { padTripStartTs, tripApplyDecision, shouldReplicateTrip, mergeTripStreams } = require('./lib/tripWire')
+const { padTripStartTs, tripApplyDecision, shouldReplicateTrip, mergeTripStreams, sharedTripValue } = require('./lib/tripWire')
 const { TRIP_RETENTION_MS, MAX_TRIPS_PER_MEMBER, tripIsExpired } = require('./lib/tripRetention')
 const { TRANSITION_RETENTION_MS, transitionIsExpired } = require('./lib/transitionRetention')
 const { RELAY_PUBLIC_KEY, relayThroughFor, relayingDht } = require('./lib/relay')
@@ -3280,16 +3280,7 @@ async function drainTripFixes (fixes) {
 }
 
 async function replicateTripToOptedInCircles (ourKey, trip) {
-  const signedValue = signValue({
-    pubkey: ourKey,
-    startTs: trip.startTs,
-    endTs: trip.endTs,
-    polyline: trip.polyline,
-    distanceMeters: trip.distanceMeters,
-    durationMs: trip.durationMs,
-    maxSpeedMps: trip.maxSpeedMps,
-    v: 1,
-  }, _identity.secretKey)
+  const signedValue = signValue(sharedTripValue(ourKey, trip), _identity.secretKey)
   const key = 'trip:' + ourKey + ':' + padTripStartTs(trip.startTs)
   // Diagnostic (peer-trip notification investigation 2026-06-11): mark the
   // sender-side outcome per circle so a missing peer notification can be traced
