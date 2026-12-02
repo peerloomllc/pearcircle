@@ -2,6 +2,18 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-02 - Shared trips carry a simplified route
+
+Tier: T2. Proposal `proposals/2026-12-02-smaller-shared-trips.md`, approved by Tim (PR #293). Built in PR #294.
+
+Context: every shared trip stays in each member's append-only circle store forever, and its route was every fix in full precision (about 74 KB for a 20 km drive).
+
+Choice: simplify the shared route to within 10 m (Douglas-Peucker) and round to 5 decimals before signing. Same `[lat, lon, ts]` format, so old versions read it unchanged. The local copy keeps the full route.
+
+Rejected: an encoded-string route field. It saves about 1 KB more per trip after simplifying, and older versions would show no route unless trips carried both forms.
+
+Measured: emulator to TCL, 6 trips, 1424 points (73.7 KB) became 76 points (2.6 KB), distances unchanged.
+
 ## 2026-11-21 - Satellite view through MapTiler with the user's own key
 
 Tier: T1. No proposal. New UI and local settings only; nothing replicates to peers.
