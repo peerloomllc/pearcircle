@@ -1,6 +1,6 @@
 # Smaller shared trips
 
-**Status**: Proposed 2026-12-02.
+**Status**: Approved 2026-12-02 by Tim, with both open questions resolved as recommended: 10 m tolerance, and the local copy keeps the full route.
 
 **Goal**: Shrink the route stored with each shared trip by about 25 times, without changing its format, so every member's store grows much more slowly.
 
