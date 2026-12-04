@@ -94,6 +94,7 @@ const { padTripStartTs, tripApplyDecision, shouldReplicateTrip, mergeTripStreams
 const { TRIP_RETENTION_MS, MAX_TRIPS_PER_MEMBER, tripIsExpired } = require('./lib/tripRetention')
 const { TRANSITION_RETENTION_MS, transitionIsExpired } = require('./lib/transitionRetention')
 const { RELAY_PUBLIC_KEY, relayThroughFor, relayingDht, lastDirectFailure, relayDialCount } = require('./lib/relay')
+const { createLookAgain } = require('./lib/lookAgain')
 
 // Reject values stamped more than 5 minutes in the future against the local
 // clock (proposal §5). Catches replay/forgery and clock skew on the writer.
@@ -212,6 +213,14 @@ let _store = null
 let _localDb = null
 let _identity = null
 let _swarm = null
+// Extra lookups of a just-joined circle topic until the circle has a peer
+// (src/lib/lookAgain.js). Started by joinCircleTopic, stopped on leave,
+// rollback and swarm teardown.
+const _lookAgain = createLookAgain({
+  getSwarm: () => _swarm,
+  hasPeer: (circleId) => (_circlePeers.get(circleId)?.size ?? 0) > 0,
+  mark: (name, extra) => mark(name, extra),
+})
 let _initialized = false
 // Active IPC handler map, swapped in by init based on mode. Defaults to
 // member-mode `handlers` (declared below); seed-mode init reassigns to
@@ -1077,6 +1086,7 @@ const handlers = {
     for (const c of plain.circles) await _localDb.put('circles:joined:' + c.circleId, c)
     mark('account:restored', { circles: plain.circles.length, pk: plain.identity.publicKey.slice(0, 8) })
     _initialized = false
+    _lookAgain.stopAll()
     try { await _swarm?.destroy() } catch {}
     try { await _store?.close() } catch {}
     return { ok: true, circles: plain.circles.length, displayName: plain.profile?.displayName ?? null }
@@ -4535,7 +4545,12 @@ function joinCircleTopic (circleId, circleKey) {
   if (_topicToCircle.has(topicHex)) return null
   _topicToCircle.set(topicHex, circleId)
   if (!_circlePeers.has(circleId)) _circlePeers.set(circleId, new Set())
-  return _swarm.join(topic, { server: true, client: true })
+  const discovery = _swarm.join(topic, { server: true, client: true })
+  // The join's single lookup can run before the inviter's announce lands,
+  // and Hyperswarm then waits 10 minutes to look again. Look again a few
+  // times until the circle has a peer. Covers create, join and boot rejoin.
+  _lookAgain.start(circleId, topic)
+  return discovery
 }
 
 // Undo a joinCircleTopic done during a join that's being rolled back. Only
@@ -4549,6 +4564,7 @@ function rollbackJoinTopic (circleId, circleKey) {
     const topicHex = b4a.toString(topic, 'hex')
     if (_topicToCircle.get(topicHex) === circleId) {
       _topicToCircle.delete(topicHex)
+      _lookAgain.stop(circleId)
       _swarm?.leave(topic)
     }
   } catch {}
@@ -4565,6 +4581,7 @@ async function tearDownCircleLocally (circleId) {
   // guard so a later rejoin of the same circleId can publish a member
   // row again. Harmless no-op for teardown paths that never set it.
   _leavingCircles.delete(circleId)
+  _lookAgain.stop(circleId)
   const record = await _localDb.get('circles:joined:' + circleId).catch(() => null)
   if (record?.value?.circleKey && _swarm) {
     try {
