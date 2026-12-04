@@ -45,33 +45,86 @@ function relayThroughFor ({ force, randomized, useRelay, relayKey }) {
   return (force || randomized) ? relayKey : null
 }
 
-// The errors after which a direct connection will not work: Hyperswarm's own
-// list (hyperswarm/index.js shouldForceRelaying).
-const PUNCH_FAILED = new Set(['HOLEPUNCH_ABORTED', 'HOLEPUNCH_DOUBLE_RANDOMIZED_NATS', 'REMOTE_NOT_HOLEPUNCHABLE'])
-
 // PeerLoom Seeder traffic (blind-peering backups, pulls, requests) dials with
 // dht.connect outside Hyperswarm, where a relay key means "relay from the
 // first attempt". This wraps the DHT so those dials are direct first too, per
-// remote key: after a failed holepunch to a key, later dials to it relay.
+// remote key: after a failed direct dial to a key, later dials to it relay.
 // A seeder on a Start9 is reachable from a phone on the same network only
 // through the relay. From PearOffice's src/worklet/relay.js.
+//
+// The main swarm's own dials go through this too (src/bare.js, member-mode
+// swarm), because Hyperswarm only switches a peer to the relay after three
+// codes (HOLEPUNCH_ABORTED, HOLEPUNCH_DOUBLE_RANDOMIZED_NATS,
+// REMOTE_NOT_HOLEPUNCHABLE). hyperdht can end a direct dial in many other
+// ways: HOLEPUNCH_PROBE_TIMEOUT when the phone has not worked out its NAT type
+// yet, CANNOT_HOLEPUNCH, REMOTE_NOT_HOLEPUNCHING, REMOTE_ABORTED, a dht-rpc
+// REQUEST_TIMEOUT in the middle of a probe round, a punch that seems to land
+// and then never finishes the Noise handshake. After each of those Hyperswarm
+// kept dialling direct forever, so two phones on mobile data never synced.
+// PearList hit this twice in the field (its PRs #216 and #272). So ANY dial
+// that errors before it opens switches that peer to the relay, except the
+// failures below, where the other phone was never reached or nothing about the
+// path is wrong, so a relay cannot help. Direct still goes first, and again
+// after every network change.
+const NOT_A_PATH_FAILURE = new Set([
+  'PEER_NOT_FOUND', 'PEER_CONNECTION_FAILED', 'SUSPENDED', 'NODE_DESTROYED',
+  'DUPLICATE_CONNECTION', 'SERVER_INCOMPATIBLE', 'SERVER_ERROR',
+  'KEYPAIR_ALREADY_USED', 'ALREADY_LISTENING'
+])
+
+// The newest failed direct dial, for the relay:get readout, so a field report
+// can say what actually happened instead of "it did not sync".
+let lastFailure = null
+// How many dials THIS phone sent through the relay. hyperdht's own relaying
+// counters only climb on the side that accepted, so the dialling phone reads 0.
+let relayDials = 0
+function lastDirectFailure () { return lastFailure }
+function relayDialCount () { return relayDials }
+
+// Wrappers already made, so wrapping a wrapped DHT (the seeder path wraps
+// _swarm.dht, which is itself wrapped) hands back the same one instead of
+// stacking two and counting every dial twice.
+const WRAPPED = new WeakSet()
+
 //   useRelay - () => the live toggle; relayKey - as above.
 function relayingDht (dht, { useRelay, relayKey }) {
+  if (WRAPPED.has(dht)) return dht
   const failed = new Set()
+  // A failed punch is a fact about the network it happened on. After a network
+  // change (mobile data to wifi, say) go direct first again, so two phones that
+  // now share a wifi do not keep routing through the relay.
+  if (typeof dht.on === 'function') dht.on('network-change', () => failed.clear())
   function connect (remotePublicKey, opts = {}) {
     const key = b4a.toString(remotePublicKey, 'hex')
     const relayThrough = relayThroughFor({ force: failed.has(key), randomized: !!dht.randomized, useRelay: useRelay(), relayKey })
+    const viaRelay = !!(relayThrough || opts.relayThrough)
+    if (viaRelay) relayDials++
     const socket = dht.connect(remotePublicKey, relayThrough ? { ...opts, relayThrough } : opts)
-    socket.on('error', (err) => { if (err && PUNCH_FAILED.has(err.code)) failed.add(key) })
+    let opened = false
+    socket.on('open', () => { opened = true })
+    socket.on('error', (err) => {
+      // A connection that opened and later dropped found its path; only a dial
+      // that never opened says anything about the route.
+      if (opened || viaRelay) return
+      const code = (err && err.code) || 'UNKNOWN'
+      if (NOT_A_PATH_FAILURE.has(code)) return
+      failed.add(key)
+      lastFailure = { code, at: Date.now() }
+    })
     return socket
   }
-  return new Proxy(dht, {
+  const proxy = new Proxy(dht, {
     get (target, prop) {
       if (prop === 'connect') return connect
       const v = Reflect.get(target, prop, target)
       return typeof v === 'function' ? v.bind(target) : v
     }
   })
+  WRAPPED.add(proxy)
+  return proxy
 }
 
-module.exports = { RELAY_PUBLIC_KEY, RELAY_PUBLIC_KEY_Z, relayThroughFor, relayingDht, PUNCH_FAILED }
+// Test-only: clear the readout counters.
+function _resetStats () { lastFailure = null; relayDials = 0 }
+
+module.exports = { RELAY_PUBLIC_KEY, RELAY_PUBLIC_KEY_Z, relayThroughFor, relayingDht, NOT_A_PATH_FAILURE, lastDirectFailure, relayDialCount, _resetStats }
