@@ -93,7 +93,7 @@ const { nextEmittedMode, MODE_BOOT_GRACE_MS } = require('./lib/locationMode')
 const { padTripStartTs, tripApplyDecision, shouldReplicateTrip, mergeTripStreams, sharedTripValue } = require('./lib/tripWire')
 const { TRIP_RETENTION_MS, MAX_TRIPS_PER_MEMBER, tripIsExpired } = require('./lib/tripRetention')
 const { TRANSITION_RETENTION_MS, transitionIsExpired } = require('./lib/transitionRetention')
-const { RELAY_PUBLIC_KEY, relayThroughFor, relayingDht } = require('./lib/relay')
+const { RELAY_PUBLIC_KEY, relayThroughFor, relayingDht, lastDirectFailure, relayDialCount } = require('./lib/relay')
 
 // Reject values stamped more than 5 minutes in the future against the local
 // clock (proposal §5). Catches replay/forgery and clock skew on the writer.
@@ -2410,7 +2410,9 @@ const handlers = {
   // hide the control rather than offer a switch that does nothing.
   'relay:get': async () => {
     if (!_initialized) throw new Error('worklet not initialized')
-    return { useRelay: _useRelay, available: !!RELAY_PUBLIC_KEY }
+    // relayDials and lastDirectFailure ({ code, at } or null) say whether this
+    // phone has needed the relay and why the last direct dial failed.
+    return { useRelay: _useRelay, available: !!RELAY_PUBLIC_KEY, relayDials: relayDialCount(), lastDirectFailure: lastDirectFailure() }
   },
 
   'relay:set': async ({ useRelay } = {}) => {
@@ -8451,6 +8453,13 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
       relayKey: RELAY_PUBLIC_KEY,
     }),
   })
+  // Hyperswarm alone only switches a peer to the relay after three punch error
+  // codes; after any other failed dial it keeps dialling direct forever. The
+  // wrapper switches a peer after any dial that errors before it opens (see
+  // relayingDht in src/lib/relay.js). Only outbound dials go through it: the
+  // server Hyperswarm made in its constructor is untouched. plsDht() wraps
+  // this same DHT and gets this wrapper back, so seeder dials are not wrapped twice.
+  _swarm.dht = relayingDht(_swarm.dht, { useRelay: () => _useRelay, relayKey: RELAY_PUBLIC_KEY })
   _swarm.on('connection', onSwarmConnection)
   mark('init:swarm-created', { relay: _useRelay && !!RELAY_PUBLIC_KEY })
 
