@@ -9,7 +9,7 @@
     "userInterfaceStyle": "dark",
     "ios": {
       "bundleIdentifier": "com.pearcircle",
-      "buildNumber": "51",
+      "buildNumber": "52",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "LSApplicationQueriesSchemes": [
@@ -82,7 +82,7 @@
           ]
         }
       ],
-      "versionCode": 1001011
+      "versionCode": 1001012
     },
     "plugins": [
       [
@@ -112,6 +112,6 @@
       "./assets/bare-universal.bundle",
       "./assets/bare-ios.bundle"
     ],
-    "version": "1.1.11"
+    "version": "1.1.12"
   }
 }
