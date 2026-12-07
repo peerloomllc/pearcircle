@@ -1,6 +1,6 @@
 # Choose a Place's type
 
-**Status**: Draft 2026-12-07, waiting for Tim.
+**Status**: Approved 2026-12-07 by Tim, with both open questions resolved as recommended: it is called "Type", and there is no plain-pin choice.
 
 **Goal**: Let a person pick a Place's type (Home, School, Work...) separately from its name, so "Grandma's" can still show as a home.
 
