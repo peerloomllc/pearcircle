@@ -4,7 +4,7 @@ import maplibregl from 'maplibre-gl'
 import maplibreCss from 'maplibre-gl/dist/maplibre-gl.css'
 import { colors, colorsRaw, typography, spacing, radius } from './theme.js'
 import { FONT_CSS } from './fonts.js'
-import { Image as ImageIcon, GearSix, Info as InfoIcon, CaretDown, ShareNetwork, PersonSimpleWalk, CarProfile, PencilSimple, Trash, SignOut, BellSimple, BellSimpleSlash, NavigationArrow, AirplaneTilt, ArrowSquareOut, Lightning, CurrencyDollar, BookOpen, EnvelopeSimple, Bug, UsersThree, Palette, Wrench, MapTrifold, Broadcast, ArrowsClockwise, Export as ExportIcon, DownloadSimple, House, Briefcase, GraduationCap, Barbell, Storefront, Church, Tree, FirstAid, ForkKnife, MapPin, CheckCircle, Warning, BatteryWarning, HardDrives, Desktop, GlobeHemisphereWest } from '@phosphor-icons/react'
+import { Image as ImageIcon, GearSix, Info as InfoIcon, CaretDown, ShareNetwork, PersonSimpleWalk, CarProfile, PencilSimple, Trash, SignOut, BellSimple, BellSimpleSlash, NavigationArrow, AirplaneTilt, ArrowSquareOut, Lightning, CurrencyDollar, BookOpen, EnvelopeSimple, Bug, UsersThree, Palette, Wrench, MapTrifold, Broadcast, ArrowsClockwise, Export as ExportIcon, DownloadSimple, House, Briefcase, GraduationCap, Barbell, Storefront, Church, Tree, FirstAid, ForkKnife, MapPin, CheckCircle, Warning, BatteryWarning, HardDrives, Desktop, GlobeHemisphereWest, Check } from '@phosphor-icons/react'
 import { motionState } from '../lib/motion.js'
 import { MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M } from '../lib/geofence.js'
 import { liveStatus } from '../lib/liveStatus.js'
@@ -28,6 +28,7 @@ import appConfig from '../../app.json'
 const APP_VERSION = appConfig?.expo?.version ?? '0.0.0'
 import { downloadRegion, estimateTilesInBbox } from './lib/regionDownload.js'
 import { STREET_STYLE_URL, MAPTILER_SIGNUP_URL, satelliteStyleUrl, isSatelliteStyle, keyFromSatelliteStyle, styleMode, validateMaptilerKey, loadSavedKey, saveKey, checkSatelliteKey, mapCredit } from './lib/mapStyles.js'
+import { addPlaceToCircles } from './lib/addPlace.js'
 
 // The shell injects window.__pearPlatform ('ios' | 'android') before this
 // bundle loads (app/index.tsx head script). Read once at module load: it never
@@ -3679,7 +3680,8 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
           <h3 style={s.h3}>New place</h3>
           <AddPlaceForm
             key={pendingPlaceCoords ? `lp:${pendingPlaceCoords.lat}:${pendingPlaceCoords.lon}` : 'manual'}
-            circles={writableCircles}
+            circles={circles.filter(c => c.writable)}
+            preselect={writableCircles.length === 1 ? writableCircles[0].circleId : null}
             myLastSeen={myPubkey ? data.lastSeen?.[myPubkey] : null}
             initialCoords={pendingPlaceCoords}
             onCancel={closeAddPlace}
@@ -3803,7 +3805,7 @@ function EditPlaceForm ({ initial, onCancel, onSaved }) {
   )
 }
 
-function AddPlaceForm ({ circles, myLastSeen, initialCoords, onCancel, onAdded }) {
+function AddPlaceForm ({ circles, preselect, myLastSeen, initialCoords, onCancel, onAdded }) {
   // Coords are picked by the map: either explicit (long-press on a
   // spot) or implicit (the user's current location). Typing lat/lon
   // is gone — the map is the canonical way to pick where a place
@@ -3813,49 +3815,49 @@ function AddPlaceForm ({ circles, myLastSeen, initialCoords, onCancel, onAdded }
       ? { lat: myLastSeen.lat, lon: myLastSeen.lon, source: 'current' }
       : null
   )
-  // Target circle: the picker is always shown, so the circle a place
-  // lands in is visible before saving rather than inferred from whatever
-  // scope the map happened to be in. A lone writable circle is
-  // preselected — there is nothing to choose between — but the choice is
-  // still on screen. `circles` is non-empty when this form is shown
-  // (gated upstream).
-  const [targetCircleId, setTargetCircleId] = useState(
-    circles.length === 1 ? circles[0].circleId : null,
+  // Target circles: every circle this device can add places to, so a
+  // place can go into several at once (each gets its own copy). The circle
+  // the map is showing is ticked to start with (`preselect`), as is a lone
+  // writable circle; the choice is always on screen. `circles` is
+  // non-empty when this form is shown (gated upstream).
+  const [targetCircleIds, setTargetCircleIds] = useState(
+    preselect && circles.some((c) => c.circleId === preselect) ? [preselect]
+      : circles.length === 1 ? [circles[0].circleId] : [],
   )
+  const toggleCircle = (id) => setTargetCircleIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
   const [name, setName] = useState('')
-  const [radius, setRadius] = useState(String(OS_REGION_MIN_RADIUS_M))
+  const [radiusText, setRadius] = useState(String(OS_REGION_MIN_RADIUS_M))
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
+  const circleName = (id) => circles.find((c) => c.circleId === id)?.circle?.name || CIRCLE_NAME_PENDING
 
   const submit = async () => {
     setError(null)
-    if (!targetCircleId) {
-      setError('Pick which circle the place belongs to.')
+    if (!targetCircleIds.length) {
+      setError('Pick which circles the place belongs to.')
       return
     }
     if (!coords) {
       setError('No location picked. Long-press the map or wait for your current location.')
       return
     }
-    const radNum = parseFloat(radius)
+    const radNum = parseFloat(radiusText)
     if (!name.trim()) { setError('Name is required'); return }
     if (!Number.isFinite(radNum) || radNum < MIN_PLACE_RADIUS_M || radNum > 10000) { setError('Radius must be between ' + MIN_PLACE_RADIUS_M + ' and 10000 metres'); return }
     setSubmitting(true)
-    try {
-      const r = await pear.call('place:create', {
-        circleId: targetCircleId,
-        name: name.trim(),
-        lat: coords.lat,
-        lon: coords.lon,
-        radiusMeters: radNum,
-      })
-      setSubmitting(false)
-      if (r?.ok) onAdded()
-      else setError('Could not save place')
-    } catch (e) {
-      setSubmitting(false)
-      setError(String(e?.message ?? e))
-    }
+    const { added, failed } = await addPlaceToCircles((m, a) => pear.call(m, a), targetCircleIds, {
+      name: name.trim(),
+      lat: coords.lat,
+      lon: coords.lon,
+      radiusMeters: radNum,
+    })
+    setSubmitting(false)
+    if (!failed.length) { onAdded(); return }
+    // Keep only the circles that failed picked, so Save again does not
+    // make a second copy in the ones that worked.
+    setTargetCircleIds(failed.map((f) => f.circleId))
+    setError((added.length ? 'Saved in ' + added.map(circleName).join(', ') + '. ' : '') +
+      'Could not save in ' + failed.map((f) => circleName(f.circleId)).join(', ') + ': ' + failed[0].error)
   }
 
   return (
@@ -3865,23 +3867,29 @@ function AddPlaceForm ({ circles, myLastSeen, initialCoords, onCancel, onAdded }
           Long-press the map to pick a spot, or wait for your current location.
         </div>
       )}
-      <label style={s.label}>Add to circle</label>
+      <label style={s.label}>{circles.length > 1 ? 'Add to circles' : 'Add to circle'}</label>
       <div style={s.durationRow}>
-        {[...circles].sort((a, b) => byName(a.circle?.name, b.circle?.name)).map(c => (
-          <button
-            key={c.circleId}
-            style={{
-              ...s.durationBtn,
-              ...(targetCircleId === c.circleId
-                ? { background: colors.surface.elevated, color: colors.primary, borderColor: colors.primary }
-                : null),
-            }}
-            onClick={() => setTargetCircleId(c.circleId)}
-          >
-            {c.circle?.name || CIRCLE_NAME_PENDING}
-          </button>
-        ))}
+        {[...circles].sort((a, b) => byName(a.circle?.name, b.circle?.name)).map(c => {
+          const on = targetCircleIds.includes(c.circleId)
+          return (
+            <button
+              key={c.circleId}
+              aria-pressed={on}
+              style={{
+                ...s.durationBtn,
+                ...(on ? { background: colors.surface.elevated, color: colors.primary, borderColor: colors.primary } : null),
+              }}
+              onClick={() => toggleCircle(c.circleId)}
+            >
+              {on && <Check size={12} weight='bold' style={{ marginRight: 4, verticalAlign: -1 }} />}
+              {c.circle?.name || CIRCLE_NAME_PENDING}
+            </button>
+          )
+        })}
       </div>
+      {targetCircleIds.length > 1 && (
+        <p style={s.hint}>Each circle gets its own copy. Changing it in one circle later does not change the others.</p>
+      )}
       <label style={s.label}>Name</label>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 8 }}>
         {PLACE_PRESETS.map(({ label, Icon }) => {
@@ -3906,10 +3914,10 @@ function AddPlaceForm ({ circles, myLastSeen, initialCoords, onCancel, onAdded }
       </div>
       <input style={s.input} value={name} onChange={(e) => setName(e.target.value)} placeholder='Home' maxLength={64} autoFocus />
       <label style={s.label}>Radius (metres)</label>
-      <input style={s.input} value={radius} onChange={(e) => setRadius(e.target.value)} inputMode='numeric' placeholder={String(OS_REGION_MIN_RADIUS_M)} />
-      <SmallPlaceWarning radius={radius} />
-      <button style={s.primaryBtn} disabled={submitting || !coords || !targetCircleId} onClick={submit}>
-        {submitting ? 'Saving...' : 'Save place'}
+      <input style={s.input} value={radiusText} onChange={(e) => setRadius(e.target.value)} inputMode='numeric' placeholder={String(OS_REGION_MIN_RADIUS_M)} />
+      <SmallPlaceWarning radius={radiusText} />
+      <button style={s.primaryBtn} disabled={submitting || !coords || !targetCircleIds.length} onClick={submit}>
+        {submitting ? 'Saving...' : targetCircleIds.length > 1 ? 'Save place in ' + targetCircleIds.length + ' circles' : 'Save place'}
       </button>
       <button style={s.secondaryBtn} onClick={onCancel}>Cancel</button>
       {error && <p style={s.error}>{error}</p>}
@@ -9224,6 +9232,7 @@ const s = {
   muted: { color: colors.text.muted, fontSize: typography.body.fontSize },
   error: { color: colors.error, marginTop: spacing.sm, fontSize: typography.body.fontSize },
   warn: { color: colors.warn, margin: `0 0 ${spacing.sm}px 0`, fontSize: typography.caption.fontSize, lineHeight: 1.4 },
+  hint: { color: colors.text.secondary, margin: `0 0 ${spacing.sm}px 0`, fontSize: typography.caption.fontSize, lineHeight: 1.4 },
   section: { background: colors.surface.card, padding: spacing.md, borderRadius: radius.lg, marginBottom: spacing.md },
   row: { display: 'flex', justifyContent: 'space-between', padding: '4px 0', fontSize: typography.body.fontSize },
   memberList: { listStyle: 'none', padding: 0, margin: 0 },
