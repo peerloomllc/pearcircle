@@ -47,6 +47,13 @@ class BootReceiver : BroadcastReceiver() {
             Log.i(TAG, "location permission absent; not resuming after $action")
             return
         }
+        // Allowed only while in use: Android refuses a location foreground
+        // service started from here, and that refusal used to crash the app
+        // after every update. Sharing resumes when the app is opened.
+        if (!PearCircleLocationService.hasBackgroundLocation(context)) {
+            Log.i(TAG, "location allowed only while in use; not resuming after $action")
+            return
+        }
 
         try {
             // fromBoot = true: no Activity behind this start, so the FGS must

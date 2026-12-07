@@ -99,14 +99,31 @@ class PearCircleLocationService : Service() {
         }
         ensureChannel()
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        // With location allowed only while the app is in use, Android 14+
+        // refuses a location foreground service started from the background
+        // (after an update, a reboot or a START_STICKY restart) with a
+        // SecurityException, and Android 12+ can refuse any background start
+        // with ForegroundServiceStartNotAllowedException (an
+        // IllegalStateException). Either one used to crash the app. Stop
+        // quietly instead; opening the app starts sharing again.
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "foreground start refused, stopping: ${e.message}")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "foreground start refused, stopping: ${e.message}")
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         startLocationUpdates()
         // Boot/update resume (issue #89, proposal 2026-06-09): when started
@@ -124,8 +141,9 @@ class PearCircleLocationService : Service() {
             BackendHeadlessTaskService.ensureStarted(applicationContext)
         }
         // START_STICKY: if the OS kills us under memory pressure, retry
-        // when resources free up.
-        return START_STICKY
+        // when resources free up. Only with background location: without it
+        // the restart comes from the background and Android refuses it.
+        return if (hasBackgroundLocation(this)) START_STICKY else START_NOT_STICKY
     }
 
     private fun hasLocationPermission(): Boolean {
@@ -374,6 +392,13 @@ class PearCircleLocationService : Service() {
         const val EXTRA_FROM_BOOT = "from_boot"
 
         fun start(ctx: Context) = start(ctx, false)
+
+        // "Allow all the time". Before Android 10 there is no separate
+        // background permission, so foreground permission is enough.
+        fun hasBackgroundLocation(ctx: Context): Boolean =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
 
         fun start(ctx: Context, fromBoot: Boolean) {
             val intent = Intent(ctx, PearCircleLocationService::class.java)
