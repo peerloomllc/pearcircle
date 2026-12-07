@@ -3902,7 +3902,7 @@ function AddPlaceForm ({ circles, preselect, myLastSeen, initialCoords, onCancel
         </div>
       )}
       <label style={s.label}>{circles.length > 1 ? 'Add to circles' : 'Add to circle'}</label>
-      <div style={s.durationRow}>
+      <div style={{ ...s.durationRow, flexWrap: 'wrap', marginBottom: spacing.sm }}>
         {[...circles].sort((a, b) => byName(a.circle?.name, b.circle?.name)).map(c => {
           const on = targetCircleIds.includes(c.circleId)
           return (
@@ -3911,6 +3911,9 @@ function AddPlaceForm ({ circles, preselect, myLastSeen, initialCoords, onCancel
               aria-pressed={on}
               style={{
                 ...s.durationBtn,
+                // Up to three a row, so many circles wrap instead of running
+                // off a narrow screen.
+                flex: '1 1 calc(33% - 8px)', minWidth: 0, overflowWrap: 'anywhere',
                 ...(on ? { background: colors.surface.elevated, color: colors.primary, borderColor: colors.primary } : null),
               }}
               onClick={() => toggleCircle(c.circleId)}
