@@ -77,6 +77,7 @@ const { allMembersAnnouncedCore } = require('./lib/lastSeenCutover')
 const { resolveCircleName } = require('./lib/circleName')
 const { createStoreFlusher, createStoreCompactor } = require('./lib/storeFlush')
 const { buildExport, validateImport, planPlaceCopy } = require('./lib/circleExport')
+const { nextPlaceType } = require('./lib/placeType')
 const { raceAppend, withTimeout, APPEND_TIMEOUT_MS, READ_TIMEOUT_MS } = require('./lib/appendTimeout')
 const { stalledGets, writerSummary, unfetchableWriters, keyPrefix, TRACK_LIMIT } = require('./lib/appendStall')
 const { shouldAttemptAppend, nextAppendHealth } = require('./lib/appendHealth')
@@ -1594,7 +1595,7 @@ const handlers = {
     return { ok: true, pubkey: ourKey, displayName: dn, joinedAt }
   },
 
-  'place:create': async ({ circleId, name, lat, lon, radiusMeters } = {}) => {
+  'place:create': async ({ circleId, name, lat, lon, radiusMeters, type } = {}) => {
     if (!_initialized) throw new Error('worklet not initialized')
     if (typeof circleId !== 'string') throw new Error('circleId must be a string')
     const base = _circleBases.get(circleId)
@@ -1609,16 +1610,20 @@ const handlers = {
       throw new Error('radiusMeters must be in [' + MIN_PLACE_RADIUS_M + ', 10000]')
     }
 
+    // Optional (proposals/2026-12-07-place-type.md); throws on an unknown one.
+    const placeType = nextPlaceType(undefined, type)
+
     const id = generatePlaceId()
     const createdBy = b4a.toString(_identity.publicKey, 'hex')
     const createdAt = Date.now()
     const value = { id, name: name.trim(), lat, lon, radiusMeters, createdBy, createdAt, v: 1 }
+    if (placeType) value.type = placeType
 
     await base.append({ type: 'put', key: 'place:' + id, value })
     return { ok: true, place: value }
   },
 
-  'place:update': async ({ circleId, placeId, name, radiusMeters } = {}) => {
+  'place:update': async ({ circleId, placeId, name, radiusMeters, type } = {}) => {
     if (!_initialized) throw new Error('worklet not initialized')
     if (typeof circleId !== 'string') throw new Error('circleId must be a string')
     if (typeof placeId !== 'string') throw new Error('placeId must be a string')
@@ -1650,6 +1655,10 @@ const handlers = {
       createdAt: Date.now(),
       v: 1,
     }
+    // No `type` given keeps the current one, so a rename never drops it;
+    // null removes it (proposals/2026-12-07-place-type.md).
+    const placeType = nextPlaceType(prev.type, type)
+    if (placeType) value.type = placeType
     await base.append({ type: 'put', key: 'place:' + placeId, value })
     return { ok: true, place: value }
   },
@@ -8047,7 +8056,7 @@ async function readCircleConfigForExport (circleId) {
     const out = []
     for await (const { value } of base.view.createReadStream({ gt: 'place:', lt: 'place:~' })) {
       if (value && !isDeleted(value)) {
-        out.push({ name: value.name, lat: value.lat, lon: value.lon, radiusMeters: value.radiusMeters })
+        out.push({ name: value.name, lat: value.lat, lon: value.lon, radiusMeters: value.radiusMeters, ...(value.type ? { type: value.type } : {}) })
       }
     }
     return out
@@ -8085,7 +8094,7 @@ async function createCircleFromConfig ({ name, places, settings }) {
   let placesCopied = 0
   for (const p of copy) {
     try {
-      await handlers['place:create']({ circleId: created.circleId, name: p.name, lat: p.lat, lon: p.lon, radiusMeters: p.radiusMeters })
+      await handlers['place:create']({ circleId: created.circleId, name: p.name, lat: p.lat, lon: p.lon, radiusMeters: p.radiusMeters, type: p.type })
       placesCopied++
     } catch (e) {
       // planPlaceCopy already guarantees the bounds, so this is an append that

@@ -2,6 +2,18 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-07 - A Place can have a type, picked apart from its name
+
+Tier: T2. Proposal `proposals/2026-12-07-place-type.md`, approved by Tim (PR #300).
+
+Context: a user's circle has several homes named after people ("Grandma's"), and the icon was only guessed from the name, so they showed a plain pin.
+
+Choice: an optional `type` on the `place:{id}` value, one of 11 known types, with the name guess as the fallback. `place:update` keeps the type when none is given. The apply rule is unchanged, so old and new builds apply the same records. Shown in the app as "Type"; no plain-pin choice.
+
+Rejected: putting the type in the name, and checking the type in apply (would make old and new builds disagree about what is stored).
+
+Known gap: a rename or resize from an older build drops the type; the Place falls back to the name guess until someone sets it again.
+
 ## 2026-12-02 - Shared trips carry a simplified route
 
 Tier: T2. Proposal `proposals/2026-12-02-smaller-shared-trips.md`, approved by Tim (PR #293). Built in PR #294.
