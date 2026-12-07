@@ -155,3 +155,20 @@ describe('planPlaceCopy (copying Places into a freshly created circle)', () => {
     expect(planPlaceCopy(validated.value.places).copy[0].radiusMeters).toBe(MIN_PLACE_RADIUS_M)
   })
 })
+
+describe('place types (proposals/2026-12-07-place-type.md)', () => {
+  const places = [
+    { name: "Grandma's", lat: 1, lon: 2, radiusMeters: 150, type: 'home' },
+    { name: 'Office', lat: 3, lon: 4, radiusMeters: 200 },
+    { name: 'Future', lat: 5, lon: 6, radiusMeters: 200, type: 'spaceport' },
+  ]
+
+  test('export, import and copy keep a known type and drop an unknown one', () => {
+    const e = buildExport({ name: 'Family', places })
+    expect(e.places.map((p) => p.type)).toEqual(['home', undefined, undefined])
+    const r = validateImport({ ...e, places })
+    expect(r.ok).toBe(true)
+    expect(r.value.places.map((p) => p.type)).toEqual(['home', undefined, undefined])
+    expect(planPlaceCopy(places).copy.map((p) => p.type)).toEqual(['home', undefined, undefined])
+  })
+})

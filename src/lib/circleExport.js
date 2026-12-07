@@ -10,6 +10,7 @@
 // the validation bounds are unit-testable on their own.
 
 const { clampPlaceRadius } = require('./geofence')
+const { validPlaceType } = require('./placeType')
 
 const EXPORT_TYPE = 'pearcircle.circle-export'
 const EXPORT_V = 1
@@ -33,18 +34,22 @@ function validName (s) {
 // Build the export envelope from a circle's live config. `places` entries may
 // carry extra fields (id, createdBy, createdAt); only the curated four survive.
 // `now` is injectable for deterministic tests.
+// A Place's type goes along when it is one this build knows; any other is
+// left out rather than failing the import (proposals/2026-12-07-place-type.md).
+const withType = (out, p) => (validPlaceType(p && p.type) ? { ...out, type: p.type } : out)
+
 function buildExport ({ name, places = [], settings = {} } = {}, now = Date.now()) {
   return {
     type: EXPORT_TYPE,
     v: EXPORT_V,
     exportedAt: now,
     circle: { name },
-    places: places.map((p) => ({
+    places: places.map((p) => withType({
       name: p.name,
       lat: p.lat,
       lon: p.lon,
       radiusMeters: p.radiusMeters,
-    })),
+    }, p)),
     settings: {
       sharingDefault: settings.sharingDefault === true,
       tripSharing: settings.tripSharing === true,
@@ -78,7 +83,7 @@ function validateImport (payload) {
     if (!Number.isFinite(p.radiusMeters) || p.radiusMeters < PLACE_RADIUS_MIN || p.radiusMeters > PLACE_RADIUS_MAX) {
       return { ok: false, error: 'place ' + i + ' invalid radiusMeters' }
     }
-    places.push({ name: p.name.trim(), lat: p.lat, lon: p.lon, radiusMeters: p.radiusMeters })
+    places.push(withType({ name: p.name.trim(), lat: p.lat, lon: p.lon, radiusMeters: p.radiusMeters }, p))
   }
 
   const s = payload.settings || {}
@@ -123,7 +128,7 @@ function planPlaceCopy (places = []) {
       skipped.push({ name: typeof p?.name === 'string' ? p.name : '', reason })
       continue
     }
-    copy.push({ name: p.name.trim(), lat: p.lat, lon: p.lon, radiusMeters })
+    copy.push(withType({ name: p.name.trim(), lat: p.lat, lon: p.lon, radiusMeters }, p))
   }
   return { copy, skipped }
 }

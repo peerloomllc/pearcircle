@@ -29,6 +29,7 @@ const APP_VERSION = appConfig?.expo?.version ?? '0.0.0'
 import { downloadRegion, estimateTilesInBbox } from './lib/regionDownload.js'
 import { STREET_STYLE_URL, MAPTILER_SIGNUP_URL, satelliteStyleUrl, isSatelliteStyle, keyFromSatelliteStyle, styleMode, validateMaptilerKey, loadSavedKey, saveKey, checkSatelliteKey, mapCredit } from './lib/mapStyles.js'
 import { addPlaceToCircles } from './lib/addPlace.js'
+import { placeTypeOf, validPlaceType } from '../lib/placeType.js'
 
 // The shell injects window.__pearPlatform ('ios' | 'android') before this
 // bundle loads (app/index.tsx head script). Read once at module load: it never
@@ -3561,8 +3562,10 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
                 const pres = data.presence?.[pubkey]
                 const isPaused = effectivePresenceMuted(pres) && pubkey !== myPubkey
                 const t = latestTransition?.[pubkey]
-                const tPlaceName = t ? placesById?.[t.placeId]?.name : null
-                const curPlaceName = !isPaused && !t ? currentPlaceFor(seen, data.places)?.name ?? null : null
+                const tPlace = t ? placesById?.[t.placeId] : null
+                const tPlaceName = tPlace?.name ?? null
+                const curPlace = !isPaused && !t ? currentPlaceFor(seen, data.places) : null
+                const curPlaceName = curPlace?.name ?? null
                 return (
                   <MemberRow
                     key={m.key}
@@ -3571,7 +3574,9 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
                     isPaused={isPaused}
                     transition={t}
                     transitionPlaceName={tPlaceName}
+                    transitionPlaceType={tPlace?.type}
                     currentPlaceName={curPlaceName}
+                    currentPlaceType={curPlace?.type}
                     connected={connectedPubkeys.has(pubkey)}
                     isSelf={pubkey === myPubkey}
                     role={pubkey === singleCircleOwnerKey ? 'Owner' : singleCircleCoowners.has(pubkey) ? 'Co-owner' : null}
@@ -3599,7 +3604,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
                 >
                   <div style={s.placeRowHeader}>
                     <div style={s.placeRowName}>
-                      <PlaceIcon name={p.name} size={15} />
+                      <PlaceIcon name={p.name} type={p.type} size={15} />
                       <span style={s.placeRowLabel}>{p.name}</span>
                     </div>
                     {/* Mute is the only per-place state worth surfacing on the
@@ -3697,39 +3702,60 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
 // icon inference so a place (and the "at X" member-row indicator) gets a
 // recognizable glyph. UI-only — no Place-record field, so a place renamed to
 // something unrecognized just falls back to the generic pin. First match wins.
-const PLACE_PRESETS = [
-  { label: 'Home', Icon: House },
-  { label: 'Work', Icon: Briefcase },
-  { label: 'School', Icon: GraduationCap },
-  { label: 'Gym', Icon: Barbell },
-  { label: 'Church', Icon: Church },
-  { label: 'Park', Icon: Tree },
-  { label: 'Friends', Icon: UsersThree },
-  { label: 'Doctor', Icon: FirstAid },
+// A Place's type (proposals/2026-12-07-place-type.md): picked on its own, or
+// guessed from the name when not set (src/lib/placeType.js).
+const PLACE_TYPE_CHOICES = [
+  { type: 'home', label: 'Home', Icon: House },
+  { type: 'work', label: 'Work', Icon: Briefcase },
+  { type: 'school', label: 'School', Icon: GraduationCap },
+  { type: 'gym', label: 'Gym', Icon: Barbell },
+  { type: 'church', label: 'Church', Icon: Church },
+  { type: 'park', label: 'Park', Icon: Tree },
+  { type: 'friends', label: 'Friends', Icon: UsersThree },
+  { type: 'doctor', label: 'Doctor', Icon: FirstAid },
+  { type: 'store', label: 'Store', Icon: Storefront },
+  { type: 'restaurant', label: 'Food', Icon: ForkKnife },
+  { type: 'airport', label: 'Airport', Icon: AirplaneTilt },
 ]
-const PLACE_ICON_RULES = [
-  { re: /\b(home|house|casa|apartment|apt|condo)\b/, Icon: House },
-  { re: /\b(work|office|job|hq)\b/, Icon: Briefcase },
-  { re: /\b(school|college|university|campus|class|daycare|preschool)\b/, Icon: GraduationCap },
-  { re: /\b(gym|fitness|workout|crossfit|yoga)\b/, Icon: Barbell },
-  { re: /\b(church|chapel|parish|cathedral|temple|mosque|synagogue)\b/, Icon: Church },
-  { re: /\b(store|shop|mall|market|grocery|groceries|errand|errands)\b/, Icon: Storefront },
-  { re: /\b(park|playground|trail|garden)\b/, Icon: Tree },
-  { re: /\b(doctor|dentist|clinic|hospital|medical|pharmacy|vet)\b/, Icon: FirstAid },
-  { re: /\b(restaurant|cafe|coffee|diner|bar|pub|eatery)\b/, Icon: ForkKnife },
-  { re: /\b(airport)\b/, Icon: AirplaneTilt },
-  { re: /\b(friend|friends)\b/, Icon: UsersThree },
-]
-function placeIconFor (name) {
-  const n = (name || '').toLowerCase()
-  for (const r of PLACE_ICON_RULES) if (r.re.test(n)) return r.Icon
-  return null
+const TYPE_ICONS = Object.fromEntries(PLACE_TYPE_CHOICES.map((c) => [c.type, c.Icon]))
+// `place` is { name, type? }; a bare name still works.
+function placeIconFor (place) {
+  return TYPE_ICONS[placeTypeOf(typeof place === 'string' ? { name: place } : place)] || null
 }
-// Inline place glyph for a place name; generic pin fallback so both recognized
-// and unrecognized places read as "a place". Sized/colored for the row text.
-function PlaceIcon ({ name, size = 13 }) {
-  const Icon = placeIconFor(name) || MapPin
+// Inline place glyph; generic pin fallback so both recognized and
+// unrecognized places read as "a place". Sized/colored for the row text.
+function PlaceIcon ({ name, type, size = 13 }) {
+  const Icon = placeIconFor({ name, type }) || MapPin
   return <Icon size={size} weight='fill' style={{ color: colors.text.secondary, flexShrink: 0 }} />
+}
+// The Type buttons on the new- and edit-place sheets. Tapping the picked one
+// again clears it (back to guessing from the name).
+function PlaceTypePicker ({ type, onPick }) {
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6, marginBottom: 8 }}>
+      {PLACE_TYPE_CHOICES.map(({ type: t, label, Icon }) => {
+        const active = type === t
+        return (
+          <button
+            key={t}
+            aria-pressed={active}
+            onClick={() => onPick(active ? null : t, label)}
+            style={{
+              flex: '0 0 calc(25% - 5px)', boxSizing: 'border-box',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4,
+              padding: '6px 4px', borderRadius: radius.sm, cursor: 'pointer',
+              fontFamily: typography.fontFamily, fontSize: 13, whiteSpace: 'nowrap', minWidth: 0,
+              background: active ? colors.surface.elevated : 'transparent',
+              color: active ? colors.primary : colors.text.secondary,
+              border: `1px solid ${active ? colors.primary : colors.border}`,
+            }}
+          >
+            <Icon size={14} style={{ flexShrink: 0 }} /> {label}
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 // The place (across visible circles) whose geofence currently contains a
 // member's last position; smallest-radius match wins. Pure client-side
@@ -3762,6 +3788,9 @@ function SmallPlaceWarning ({ radius }) {
 
 function EditPlaceForm ({ initial, onCancel, onSaved }) {
   const [name, setName] = useState(initial?.name ?? '')
+  // Sent only when changed, so a type this build does not know is kept.
+  const [type, setType] = useState(validPlaceType(initial?.type) ? initial.type : null)
+  const [typeChanged, setTypeChanged] = useState(false)
   const [radius, setRadius] = useState(initial?.radiusMeters != null ? String(initial.radiusMeters) : '')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
@@ -3778,6 +3807,7 @@ function EditPlaceForm ({ initial, onCancel, onSaved }) {
         placeId: initial.id,
         name: name.trim(),
         radiusMeters: radNum,
+        ...(typeChanged ? { type: type ?? null } : {}),
       })
       setSubmitting(false)
       if (r?.ok) onSaved()
@@ -3791,6 +3821,8 @@ function EditPlaceForm ({ initial, onCancel, onSaved }) {
   return (
     <div style={s.section}>
       <h3 style={{ ...s.h3, margin: '0 0 8px 0' }}>Edit place</h3>
+      <label style={s.label}>Type</label>
+      <PlaceTypePicker type={type} onPick={(t) => { setType(t); setTypeChanged(true) }} />
       <label style={s.label}>Name</label>
       <input style={s.input} value={name} onChange={(e) => setName(e.target.value)} placeholder='Home' maxLength={64} autoFocus />
       <label style={s.label}>Radius (metres)</label>
@@ -3826,6 +3858,7 @@ function AddPlaceForm ({ circles, preselect, myLastSeen, initialCoords, onCancel
   )
   const toggleCircle = (id) => setTargetCircleIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
   const [name, setName] = useState('')
+  const [type, setType] = useState(null)
   const [radiusText, setRadius] = useState(String(OS_REGION_MIN_RADIUS_M))
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
@@ -3846,6 +3879,7 @@ function AddPlaceForm ({ circles, preselect, myLastSeen, initialCoords, onCancel
     if (!Number.isFinite(radNum) || radNum < MIN_PLACE_RADIUS_M || radNum > 10000) { setError('Radius must be between ' + MIN_PLACE_RADIUS_M + ' and 10000 metres'); return }
     setSubmitting(true)
     const { added, failed } = await addPlaceToCircles((m, a) => pear.call(m, a), targetCircleIds, {
+      ...(type ? { type } : {}),
       name: name.trim(),
       lat: coords.lat,
       lon: coords.lon,
@@ -3890,28 +3924,9 @@ function AddPlaceForm ({ circles, preselect, myLastSeen, initialCoords, onCancel
       {targetCircleIds.length > 1 && (
         <p style={s.hint}>Each circle gets its own copy. Changing it in one circle later does not change the others.</p>
       )}
+      <label style={s.label}>Type</label>
+      <PlaceTypePicker type={type} onPick={(t, label) => { setType(t); if (t && !name.trim()) setName(label) }} />
       <label style={s.label}>Name</label>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 8 }}>
-        {PLACE_PRESETS.map(({ label, Icon }) => {
-          const active = name.trim().toLowerCase() === label.toLowerCase()
-          return (
-            <button
-              key={label}
-              onClick={() => setName(label)}
-              style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4,
-                padding: '6px 4px', borderRadius: radius.sm, cursor: 'pointer',
-                fontFamily: typography.fontFamily, fontSize: 13, whiteSpace: 'nowrap', minWidth: 0,
-                background: active ? colors.surface.elevated : 'transparent',
-                color: active ? colors.primary : colors.text.secondary,
-                border: `1px solid ${active ? colors.primary : colors.border}`,
-              }}
-            >
-              <Icon size={14} style={{ flexShrink: 0 }} /> {label}
-            </button>
-          )
-        })}
-      </div>
       <input style={s.input} value={name} onChange={(e) => setName(e.target.value)} placeholder='Home' maxLength={64} autoFocus />
       <label style={s.label}>Radius (metres)</label>
       <input style={s.input} value={radiusText} onChange={(e) => setRadius(e.target.value)} inputMode='numeric' placeholder={String(OS_REGION_MIN_RADIUS_M)} />
@@ -8698,7 +8713,7 @@ function formatAbsoluteTime (ts) {
 //   onShowOnMap  — dismiss everything; the camera already flew here on open
 function PlaceDetailSheet ({ place, circleName, writable, muted, busy = false, error = null, onToggleMute, onShowOnMap, onEdit, onDelete, onClose }) {
   if (!place) return null
-  const Icon = placeIconFor(place.name) || MapPin
+  const Icon = placeIconFor(place) || MapPin
   return (
     <BottomSheet onClose={onClose} zIndex={220}>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: spacing.sm, paddingTop: spacing.sm, paddingBottom: spacing.base }}>
@@ -8942,7 +8957,7 @@ function ConfirmSheet ({ title, message, confirmLabel = 'Confirm', destructive =
 }
 
 // Single member row in the bottom sheet's roster.
-function MemberRow ({ member, seen, isPaused, transition, transitionPlaceName, currentPlaceName, connected, isSelf, role = null, onFocus }) {
+function MemberRow ({ member, seen, isPaused, transition, transitionPlaceName, transitionPlaceType, currentPlaceName, currentPlaceType, connected, isSelf, role = null, onFocus }) {
   const pubkey = member.value?.pubkey ?? ''
   const displayName = member.value?.displayName ?? short(pubkey)
   // Every row opens the member-detail sheet on tap, even one with no
@@ -8972,7 +8987,7 @@ function MemberRow ({ member, seen, isPaused, transition, transitionPlaceName, c
             <div style={s.lastSeenMuted}>Sharing paused</div>
           ) : transition ? (
             <div style={{ ...s.status, display: 'flex', alignItems: 'center', gap: 4 }}>
-              <PlaceIcon name={transitionPlaceName} />
+              <PlaceIcon name={transitionPlaceName} type={transitionPlaceType} />
               <span>
                 {transition.kind === 'enter' ? 'arrived at ' : 'left '}
                 {transitionPlaceName ?? '(unknown place)'}
@@ -8981,7 +8996,7 @@ function MemberRow ({ member, seen, isPaused, transition, transitionPlaceName, c
             </div>
           ) : currentPlaceName ? (
             <div style={{ ...s.lastSeen, display: 'flex', alignItems: 'center', gap: 4 }}>
-              <PlaceIcon name={currentPlaceName} />
+              <PlaceIcon name={currentPlaceName} type={currentPlaceType} />
               <span>at {currentPlaceName}</span>
             </div>
           ) : seen ? (
