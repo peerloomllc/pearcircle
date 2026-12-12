@@ -581,12 +581,12 @@ function ensureLocationListener() {
   // startWorklet finishes so the first crossing isn't lost.
   emitter.addListener('PearCircleLocation:region:enter', (data: any) => {
     const msg = { method: 'region:enter', args: data }
-    if (_worklet) sendToWorklet(msg)
+    if (_workletReady) sendToWorklet(msg)
     else _pendingRegionEvents.push(msg)
   })
   emitter.addListener('PearCircleLocation:region:exit', (data: any) => {
     const msg = { method: 'region:exit', args: data }
-    if (_worklet) sendToWorklet(msg)
+    if (_workletReady) sendToWorklet(msg)
     else _pendingRegionEvents.push(msg)
   })
   // CoreMotion activity transitions from the iOS native side (proposal
@@ -608,10 +608,19 @@ function ensureLocationListener() {
   _locationListenerSet = true
 }
 
+let _workletReady = false
+let _nativeHandlersRegistered = false
+
 function onEvent(event: string, fn: (data: any) => void) {
   const handlers = _eventHandlers.get(event) ?? []
   handlers.push(fn)
   _eventHandlers.set(event, handlers)
+  return () => {
+    const list = _eventHandlers.get(event)
+    if (!list) return
+    const idx = list.indexOf(fn)
+    if (idx !== -1) list.splice(idx, 1)
+  }
 }
 
 function sendToWorklet(msg: object) {
@@ -643,13 +652,21 @@ async function drainNativeFixBuffer() {
 }
 
 function call(method: string, args: any = {}): Promise<any> {
+  if (!_worklet?.IPC) {
+    return Promise.resolve({ ok: false, error: 'worklet not ready' })
+  }
   return new Promise((resolve) => {
     const id = _nextId++
     // Carry a thrown worklet error through as { error } instead of dropping it,
     // so the WebView can show the real reason (e.g. an invite/circle mismatch)
     // rather than a generic message. Proposal 2026-06-11 follow-up.
     _pending.set(id, (msg) => resolve(msg.error != null ? { ok: false, error: msg.error } : msg.result))
-    sendToWorklet({ id, method, args })
+    try {
+      sendToWorklet({ id, method, args })
+    } catch (e: any) {
+      _pending.delete(id)
+      resolve({ ok: false, error: e?.message ?? String(e) })
+    }
   })
 }
 
@@ -662,6 +679,7 @@ async function restartWorklet() {
   const old = _worklet
   _worklet = null
   _workletStarted = false
+  _workletReady = false
   for (const resolve of _pending.values()) resolve({ error: 'worklet restarting' })
   _pending.clear()
   try { old?.terminate?.() } catch {}
@@ -744,70 +762,80 @@ function startAutoBackupTimer() {
 async function startWorklet() {
   if (_workletStarted) return
   _workletStarted = true
+  _workletReady = false
 
-  shellMark('worklet:bundle-load:start')
-  // Bare bundles bake the linked native-addon resolver per host. Android
-  // uses the `--linked` universal bundle (host comes from the gradle
-  // build's NDK ABI). iOS needs the `--preset ios` fat bundle which
-  // includes ios-arm64 (device), ios-arm64-simulator (Apple Silicon),
-  // and ios-x64-simulator (Intel/Rosetta) addon variants.
-  const asset = Asset.fromModule(
-    Platform.OS === 'ios'
-      ? require('../assets/bare-ios.bundle')
-      : require('../assets/bare-universal.bundle')
-  )
-  await asset.downloadAsync()
-  const bundle = await FileSystem.readAsStringAsync(asset.localUri!, {
-    encoding: FileSystem.EncodingType.Base64
-  })
-  shellMark('worklet:bundle-load:done', { bytes: bundle.length, platform: Platform.OS })
+  try {
+    shellMark('worklet:bundle-load:start')
+    // Bare bundles bake the linked native-addon resolver per host. Android
+    // uses the `--linked` universal bundle (host comes from the gradle
+    // build's NDK ABI). iOS needs the `--preset ios` fat bundle which
+    // includes ios-arm64 (device), ios-arm64-simulator (Apple Silicon),
+    // and ios-x64-simulator (Intel/Rosetta) addon variants.
+    const asset = Asset.fromModule(
+      Platform.OS === 'ios'
+        ? require('../assets/bare-ios.bundle')
+        : require('../assets/bare-universal.bundle')
+    )
+    await asset.downloadAsync()
+    const bundle = await FileSystem.readAsStringAsync(asset.localUri!, {
+      encoding: FileSystem.EncodingType.Base64
+    })
+    shellMark('worklet:bundle-load:done', { bytes: bundle.length, platform: Platform.OS })
 
-  _worklet = new Worklet()
-  await _worklet.start('/app.bundle', b4a.from(bundle, 'base64'))
-  shellMark('worklet:started')
+    const w = new Worklet()
+    await w.start('/app.bundle', b4a.from(bundle, 'base64'))
+    _worklet = w
+    shellMark('worklet:started')
 
-  let buffer = ''
-  _worklet.IPC.on('data', (chunk: any) => {
-    buffer += b4a.toString(chunk)
-    let nl
-    while ((nl = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, nl)
-      buffer = buffer.slice(nl + 1)
-      try {
-        const msg = JSON.parse(line)
-        if (msg.id && _pending.has(msg.id)) {
-          _pending.get(msg.id)!(msg)
-          _pending.delete(msg.id)
-        } else if (msg.event) {
-          for (const fn of _eventHandlers.get(msg.event) ?? []) fn(msg.data)
+    let buffer = ''
+    _worklet.IPC.on('data', (chunk: any) => {
+      buffer += b4a.toString(chunk)
+      let nl
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl)
+        buffer = buffer.slice(nl + 1)
+        try {
+          const msg = JSON.parse(line)
+          if (msg.id && _pending.has(msg.id)) {
+            _pending.get(msg.id)!(msg)
+            _pending.delete(msg.id)
+          } else if (msg.event) {
+            for (const fn of [...(_eventHandlers.get(msg.event) ?? [])]) fn(msg.data)
+          }
+        } catch (e) {
+          console.warn('worklet IPC parse error', e)
         }
-      } catch (e) {
-        console.warn('worklet IPC parse error', e)
       }
-    }
-  })
+    })
 
-  // Bare runs a Corestore at <dataDir>/pearcircle/store. Strip the file://
-  // prefix so the path is a plain POSIX path Bare can open directly.
-  const docDir = FileSystem.documentDirectory!
-  const dataDir = docDir.replace(/^file:\/\//, '').replace(/\/$/, '')
-  await call('init', { dataDir })
-  // Drain region events that fired before the worklet existed (cold-
-  // start from a force-quit + boundary cross). Replay in FIFO order
-  // after init so the worklet's handler sees a fully initialized
-  // state. Plain field assignment + length=0 in case the listener
-  // appended during the await above.
-  if (_pendingRegionEvents.length > 0) {
-    const drain = _pendingRegionEvents
-    _pendingRegionEvents = []
-    for (const msg of drain) sendToWorklet(msg)
+    // Bare runs a Corestore at <dataDir>/pearcircle/store. Strip the file://
+    // prefix so the path is a plain POSIX path Bare can open directly.
+    const docDir = FileSystem.documentDirectory!
+    const dataDir = docDir.replace(/^file:\/\//, '').replace(/\/$/, '')
+    const initRes = await call('init', { dataDir })
+    if (initRes?.ok === false) throw new Error(initRes.error || 'worklet init failed')
+    _workletReady = true
+    // Drain region events that fired before init finished (cold-start from a
+    // force-quit + boundary cross). Replay in FIFO order after init so the
+    // worklet's handler sees a fully initialized state.
+    if (_pendingRegionEvents.length > 0) {
+      const drain = _pendingRegionEvents
+      _pendingRegionEvents = []
+      for (const msg of drain) sendToWorklet(msg)
+    }
+    // Drain any fixes native durably captured while this (or a prior, killed)
+    // worklet was detached, so a background drive publishes its trip on this wake
+    // without the app ever being opened (proposal 2026-07-18, Part B/C).
+    drainNativeFixBuffer().catch(() => {})
+    startAutoBackupTimer()
+    runAutoBackup().catch(() => {})
+  } catch (err) {
+    _workletStarted = false
+    _workletReady = false
+    try { _worklet?.terminate?.() } catch {}
+    _worklet = null
+    throw err
   }
-  // Drain any fixes native durably captured while this (or a prior, killed)
-  // worklet was detached, so a background drive publishes its trip on this wake
-  // without the app ever being opened (proposal 2026-07-18, Part B/C).
-  drainNativeFixBuffer().catch(() => {})
-  startAutoBackupTimer()
-  runAutoBackup().catch(() => {})
 }
 
 // The one-time FGS / location-permission bring-up, fired off the worklet's
@@ -865,6 +893,8 @@ async function onBackendReady(data: any) {
 // boot/update path. The WebView/UI-forwarding handlers (emitEvent-only) are
 // attached separately by the Index component and only exist when it mounts.
 function registerNativeActionHandlers() {
+  if (_nativeHandlersRegistered) return
+  _nativeHandlersRegistered = true
   // ready: capture our pubkey for self-notification suppression and seed the
   // worklet's adaptive-location app-foreground state (AppState only fires on
   // change, so without this push the worklet wouldn't know the foreground
@@ -1146,92 +1176,67 @@ export default function Index() {
     // ensureBackendStarted's registerNativeActionHandlers so it runs in the
     // headless boot/update path too. Multiple handlers per event are
     // supported (onEvent appends), so these coexist with the native ones.
-    onEvent('ready', (data) => {
-      shellMark('worklet:ready-received')
-      emitEvent('ready', data)
-    })
-    // Phase-4 device verification side-channel: write the worklet's
-    // buffered cold-start trace to FileSystem.documentDirectory/coldstart.log
-    // so it can be pulled off the iPhone with `xcrun devicectl device copy from`.
-    // os_log streaming on a real device requires root or interactive Console.app;
-    // the file path works headless. Shell-side logs are also concatenated so a
-    // single file gives the full picture.
-    onEvent('coldstart:trace', async (data) => {
-      try {
-        const lines = Array.isArray(data?.lines) ? data.lines : []
-        const shellLine = '[coldstart shell+' + (Date.now() - _shellT0) + 'ms] coldstart:trace-received'
-        const body = lines.join('\n') + '\n' + shellLine + '\n'
-        const path = FileSystem.documentDirectory + 'coldstart.log'
-        await FileSystem.writeAsStringAsync(path, body)
-      } catch (e: any) {
-        console.warn('coldstart trace write failed', e?.message)
-      }
-    })
-    // Trip-lifecycle trace (proposal 2026-07-18, Part A). Unlike coldstart.log
-    // (rewritten each cold start), trips.log is APPENDED to, so it retains the
-    // cross-restart history that answers "did the worklet die mid-drive?". A
-    // size cap keeps it bounded: once past TRIPS_LOG_CAP we drop the oldest
-    // whole lines. Pull with `xcrun devicectl ... copy from ... Documents/trips.log`.
-    onEvent('trips:trace', (data) => {
-      const rawLines = Array.isArray(data?.lines) ? data.lines : []
-      if (rawLines.length === 0) return
-      // Emit a session-start marker whenever the per-boot id `s` changes. The
-      // worklet's own earliest lines can be lost (its send() doesn't throw
-      // before this listener attaches), so generating the marker here — where
-      // we're guaranteed ready — makes restart detection reliable. A fresh `s`
-      // between a trip's arm and finalize means the worklet restarted and lost
-      // its in-memory _tripState.
-      const lines: string[] = []
-      for (const ln of rawLines) {
-        const m = /"s":(\d+)/.exec(ln)
-        if (m && m[1] !== _tripsLastBootId) {
-          _tripsLastBootId = m[1]
-          lines.push(Date.now() + ' session-start {"s":' + m[1] + '}')
-        }
-        lines.push(ln)
-      }
-      // Append behind the previous write so concurrent batches can't clobber.
-      _tripsWriteChain = _tripsWriteChain.then(async () => {
-        const path = FileSystem.documentDirectory + 'trips.log'
-        const TRIPS_LOG_CAP = 262144 // 256 KiB
-        let existing = ''
+    const unsubs: Array<() => void> = [
+      onEvent('ready', (data) => {
+        shellMark('worklet:ready-received')
+        emitEvent('ready', data)
+      }),
+      onEvent('coldstart:trace', async (data) => {
         try {
-          const info = await FileSystem.getInfoAsync(path)
-          if (info.exists) existing = await FileSystem.readAsStringAsync(path)
-        } catch { /* first write, no file yet */ }
-        let body = existing + lines.join('\n') + '\n'
-        if (body.length > TRIPS_LOG_CAP) {
-          const cut = body.indexOf('\n', body.length - TRIPS_LOG_CAP)
-          body = body.slice(cut >= 0 ? cut + 1 : body.length - TRIPS_LOG_CAP)
+          const lines = Array.isArray(data?.lines) ? data.lines : []
+          const shellLine = '[coldstart shell+' + (Date.now() - _shellT0) + 'ms] coldstart:trace-received'
+          const body = lines.join('\n') + '\n' + shellLine + '\n'
+          const path = FileSystem.documentDirectory + 'coldstart.log'
+          await FileSystem.writeAsStringAsync(path, body)
+        } catch (e: any) {
+          console.warn('coldstart trace write failed', e?.message)
         }
-        await FileSystem.writeAsStringAsync(path, body)
-      }).catch((e: any) => { console.warn('trips trace write failed', e?.message) })
-    })
-    onEvent('peer:connected', (data) => emitEvent('peer:connected', data))
-    onEvent('peer:disconnected', (data) => emitEvent('peer:disconnected', data))
-    onEvent('circle:writer:added', (data) => emitEvent('circle:writer:added', data))
-    // Circle-repair lifecycle, so the UI's repair / Repairing… banners flip
-    // promptly instead of waiting on the next circles:getAll poll.
-    onEvent('circle:degraded', (data) => emitEvent('circle:degraded', data))
-    onEvent('circle:repairing', (data) => emitEvent('circle:repairing', data))
-    onEvent('circle:repaired', (data) => emitEvent('circle:repaired', data))
-    // Blind-seeder admission events. The approval prompt was dropped
-    // (proposal amendment 2026-05-20) — seeders auto-admit, so there is
-    // no seeder:announced. seeder:admitted / seeder:revoked are still
-    // forwarded for any UI that wants an optimistic refresh.
-    onEvent('seeder:admitted', (data) => emitEvent('seeder:admitted', data))
-    onEvent('seeder:revoked', (data) => emitEvent('seeder:revoked', data))
-    onEvent('sharing:changed', (data) => emitEvent('sharing:changed', data))
-    // Owner tear-down notice (proposal amendment 2026-05-07). The worklet
-    // suppresses this on the owner's own device, so we only see it when
-    // a peer's circle has been deleted by its owner. UI surfaces a
-    // one-time toast and then runs circle:cleanup-deleted.
-    onEvent('circle:deleted', (data) => emitEvent('circle:deleted', data))
-    // Owner removed this member from a circle (proposal 2026-05-03 §3).
-    // Same UI path as circle:deleted -- one-time notice, then cleanup.
-    onEvent('circle:removed-self', (data) => emitEvent('circle:removed-self', data))
-    onEvent('tripNotifications:changed', (data) => emitEvent('tripNotifications:changed', data))
-    onEvent('batteryAlerts:changed', (data) => emitEvent('batteryAlerts:changed', data))
+      }),
+      onEvent('trips:trace', (data) => {
+        const rawLines = Array.isArray(data?.lines) ? data.lines : []
+        if (rawLines.length === 0) return
+        const lines: string[] = []
+        for (const ln of rawLines) {
+          const m = /"s":(\d+)/.exec(ln)
+          if (m && m[1] !== _tripsLastBootId) {
+            _tripsLastBootId = m[1]
+            lines.push(Date.now() + ' session-start {"s":' + m[1] + '}')
+          }
+          lines.push(ln)
+        }
+        _tripsWriteChain = _tripsWriteChain.then(async () => {
+          const path = FileSystem.documentDirectory + 'trips.log'
+          const TRIPS_LOG_CAP = 262144 // 256 KiB
+          let existing = ''
+          try {
+            const info = await FileSystem.getInfoAsync(path)
+            if (info.exists) existing = await FileSystem.readAsStringAsync(path)
+          } catch { /* first write, no file yet */ }
+          let body = existing + lines.join('\n') + '\n'
+          if (body.length > TRIPS_LOG_CAP) {
+            const cut = body.indexOf('\n', body.length - TRIPS_LOG_CAP)
+            body = body.slice(cut >= 0 ? cut + 1 : body.length - TRIPS_LOG_CAP)
+          }
+          await FileSystem.writeAsStringAsync(path, body)
+        }).catch((e: any) => { console.warn('trips trace write failed', e?.message) })
+      }),
+      onEvent('peer:connected', (data) => emitEvent('peer:connected', data)),
+      onEvent('peer:disconnected', (data) => emitEvent('peer:disconnected', data)),
+      onEvent('circle:writer:added', (data) => emitEvent('circle:writer:added', data)),
+      onEvent('circle:degraded', (data) => emitEvent('circle:degraded', data)),
+      onEvent('circle:repairing', (data) => emitEvent('circle:repairing', data)),
+      onEvent('circle:repaired', (data) => emitEvent('circle:repaired', data)),
+      onEvent('seeder:admitted', (data) => emitEvent('seeder:admitted', data)),
+      onEvent('seeder:revoked', (data) => emitEvent('seeder:revoked', data)),
+      onEvent('sharing:changed', (data) => emitEvent('sharing:changed', data)),
+      onEvent('circle:deleted', (data) => emitEvent('circle:deleted', data)),
+      onEvent('circle:removed-self', (data) => emitEvent('circle:removed-self', data)),
+      onEvent('tripNotifications:changed', (data) => emitEvent('tripNotifications:changed', data)),
+      onEvent('batteryAlerts:changed', (data) => emitEvent('batteryAlerts:changed', data)),
+      onEvent('trip:completed', (data) => emitEvent('trip:completed', data)),
+      onEvent('relay:changed', (data) => emitEvent('relay:changed', data)),
+      onEvent('tripSplit:changed', (data) => emitEvent('tripSplit:changed', data)),
+    ]
 
     // Deep links: pear://pearcircle/join?... and https equivalent.
     Linking.getInitialURL().then((url) => {
@@ -1290,6 +1295,7 @@ export default function Index() {
       // isn't written to. The backend (worklet + native handlers) keeps
       // running -- the FGS, not the Activity, is its lifecycle anchor.
       _webViewRef = null
+      for (const off of unsubs) off()
       sub.remove(); linkSub.remove(); notifSub.remove(); backSub.remove()
     }
   }, [])
@@ -1418,12 +1424,13 @@ export default function Index() {
       // After an account restore (proposal 2026-10-06-owner-continuity):
       // bring the worklet up as the restored account, then reload the UI.
       try {
-        respond(msg.id, { ok: true })
         await restartWorklet()
+        respond(msg.id, { ok: true })
         webViewLoaded.current = false
         setWebViewKey((k) => k + 1)
       } catch (err: any) {
         console.warn('worklet restart failed', err?.message ?? String(err))
+        respond(msg.id, { ok: false, error: err?.message ?? String(err) })
       }
       return
     }
@@ -1993,8 +2000,12 @@ export default function Index() {
       }
       return
     }
-    const result = await call(msg.method, msg.args)
-    respond(msg.id, result)
+    try {
+      const result = await call(msg.method, msg.args)
+      respond(msg.id, result)
+    } catch (err: any) {
+      respond(msg.id, { ok: false, error: err?.message ?? String(err) })
+    }
   }
 
   const respond = (id: number, result: any) => {
