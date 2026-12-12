@@ -2154,7 +2154,12 @@ const handlers = {
       leftAt: Date.now(),
       v: 1,
     }, _identity.secretKey)
-    await base.append({ type: 'put', key: 'left:' + ourKeyHex, value })
+    try {
+      await base.append({ type: 'put', key: 'left:' + ourKeyHex, value })
+    } catch (e) {
+      _leavingCircles.delete(circleId)
+      throw e
+    }
     await new Promise((resolve) => setTimeout(resolve, 2000))
     await tearDownCircleLocally(circleId)
     return { ok: true, alreadyLeft: false }
@@ -3799,9 +3804,13 @@ async function runRepairMount (circleId, { bootstrap, encryptionKey, newGen } = 
     mark('circle:repair:mount-staged', { circleId: circleId.slice(0, 8), newGen, err: e?.message })
   }
   if (newBase) {
-    // Built in-process — swap atomically. Abandon the old base (no
-    // Autobase.close(); it hangs) and install the rebuilt one. Mark repairing
-    // so the indicator runs until it is writable again.
+    // Built in-process - swap atomically. Close old Protomux pair/live channels
+    // first so peers accept fresh channels for the new base instead of rejecting
+    // duplicates. Abandon the old base (no Autobase.close(); it hangs) and
+    // install the rebuilt one. Mark repairing so the indicator runs until it is
+    // writable again.
+    closeCircleChannels(circleId)
+    try { liveChannelDropCircle(circleId) } catch {}
     _circleBases.delete(circleId)
     _circleBases.set(circleId, newBase)
     openPairChannelsForCircle(circleId, newBase)
@@ -4137,11 +4146,12 @@ async function appendTransition (base, placeId, kind, ts, { circleId = circleIdF
   // Key shape per proposal §3 amended 2026-05-04: ts:pubkey:placeId.
   // The placeId suffix prevents same-tick collisions when one
   // location:update produces multiple transitions.
-  await safeAppend(base, {
+  const ok = await safeAppend(base, {
     type: 'put',
     key: 'transition:' + ts + ':' + ourKey + ':' + placeId,
     value,
   }, 'transition')
+  if (!ok) throw new Error('transition append failed')
   _lastAppendedKind.set(gkey, kind)
   return value
 }
@@ -4306,9 +4316,9 @@ async function checkPlaceTransitions (lat, lon, accuracy, ts, battery = null, is
     try {
       await appendTransition(base, state.placeId, result.kind, ts, { circleId: state.circleId })
       logGeofence('live-append', state.placeId, result.kind)
-      // Pass battery so the post-transition lastSeen write stays byte-
-      // identical to the location:update one (autobase apply dedupes).
-      await appendLastSeen(base, lat, lon, accuracy, ts, battery)
+      // Pass battery and isCharging so the post-transition lastSeen write stays
+      // consistent with the location:update one.
+      await appendLastSeen(base, lat, lon, accuracy, ts, battery, isCharging)
     } catch (e) {
       // The classifier already advanced above, so a dropped append would
       // otherwise be lost (no re-detect). Queue it for the writable-flush
@@ -4649,6 +4659,20 @@ async function tearDownCircleLocally (circleId) {
   for (const key of Array.from(_lastAppendedKind.keys())) {
     if (key.startsWith(circleId + '|')) _lastAppendedKind.delete(key)
   }
+  for (const key of Array.from(_pendingTransitions.keys())) {
+    if (key.startsWith(circleId + '|')) _pendingTransitions.delete(key)
+  }
+  _regionsPushedForWriter.delete(circleId)
+  _liveRecipients.delete(circleId)
+  _watchStatus.delete(circleId)
+  schedulePushRegionsToShell()
+  const staleGeoKeys = []
+  try {
+    for await (const { key } of _localDb.createReadStream({ gt: 'geofence:' + circleId + ':', lt: 'geofence:' + circleId + ':~' })) {
+      staleGeoKeys.push(key)
+    }
+    for (const k of staleGeoKeys) await _localDb.del(k).catch(() => {})
+  } catch {}
   // Clear per-circle sharing state so a fresh re-join starts on the
   // default (enabled) and any pending auto-resume timer doesn't fire
   // against a torn-down base.
@@ -8531,6 +8555,20 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   // that reading against a default threshold and an empty fired set.
   await loadBatteryAlertState()
 
+  // Peer-trip notification toggle, trip split wait and durable dedup + first-run
+  // baseline. Loaded BEFORE circles mount so peer trips applied on boot respect
+  // opt-out and never re-notify history or wipe tripNotify:seen.
+  try {
+    const row = await _localDb.get('tripNotifications')
+    if (row?.value?.enabled === false) _tripNotificationsEnabled = false
+  } catch {}
+  try {
+    const row = await _localDb.get('tripSplit')
+    const ms = row?.value?.minutes * 60_000
+    if (TRIP_COOLDOWN_CHOICES_MS.includes(ms)) _tripCooldownMs = ms
+  } catch {}
+  await loadTripNotifyState()
+
   // Rejoin all known circle topics and mount their Autobases. Pre-existing
   // local records (from prior launches) need their swarm topics re-announced
   // and their Autobases reopened on every boot. Mount at the record's
@@ -8697,25 +8735,6 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   } catch (e) {
     console.warn('[bare] selfLastSeen preload failed', e?.message)
   }
-
-  // Peer-trip notification toggle. Default on; only flip if the user
-  // explicitly opted out (persisted false). Missing row = default state.
-  try {
-    const row = await _localDb.get('tripNotifications')
-    if (row?.value?.enabled === false) _tripNotificationsEnabled = false
-  } catch {}
-
-  // Trip split wait. Missing row or a value we no longer offer = the default.
-  try {
-    const row = await _localDb.get('tripSplit')
-    const ms = row?.value?.minutes * 60_000
-    if (TRIP_COOLDOWN_CHOICES_MS.includes(ms)) _tripCooldownMs = ms
-  } catch {}
-
-  // Durable peer-trip notification dedup + first-run baseline (proposal
-  // 2026-06-11-peer-trip-notification-freshness). Must run before peer trips
-  // can apply, so the relaxed freshness window doesn't re-notify history.
-  await loadTripNotifyState()
 
   // Resume any in-flight trip left by a prior worklet lifetime, or finalize one
   // whose drive ended while we were suspended (proposal 2026-07-18, Part C).

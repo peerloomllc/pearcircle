@@ -322,4 +322,11 @@ describe('smaller shared trips (proposal 2026-12-02)', () => {
     expect(trip.polyline).toHaveLength(101) // the local copy is untouched
     expect(Math.abs(haversineMeters(v.polyline[0][0], v.polyline[0][1], v.polyline[1][0], v.polyline[1][1]) - 1000)).toBeLessThan(2)
   })
+
+  test('mergeTripStreams keeps tombstone when tombstoned circle precedes live circle', () => {
+    const live = { pubkey: 'ab', startTs: 5000, endTs: 9000, distanceMeters: 500 }
+    const tomb = { pubkey: 'ab', startTs: 5000, deleted: true, deletedAt: 10000 }
+    expect(mergeTripStreams({ circleTrips: [[tomb], [live]] })).toEqual([])
+    expect(mergeTripStreams({ circleTrips: [[live], [tomb]] })).toEqual([])
+  })
 })

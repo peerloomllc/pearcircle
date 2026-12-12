@@ -102,6 +102,7 @@ function mergeTripStreams ({ localTrips = [], circleTrips = [], limit } = {}) {
         byKey.delete(k)
         continue
       }
+      if (deletedKeys.has(k)) continue
       if (!byKey.has(k)) byKey.set(k, t)
     }
   }
