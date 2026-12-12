@@ -110,14 +110,26 @@ const BRIDGE_JS = `(() => {
   window.__pearWatchOnly = true
   const token = new URLSearchParams(location.search).get('t') || ''
   const queue = []
+  const earlyEvents = []
   let ws = null
+  function deliverEvent (name, data) {
+    if (typeof window.__pearEvent === 'function') {
+      while (earlyEvents.length) {
+        const [n, d] = earlyEvents.shift()
+        window.__pearEvent(n, d)
+      }
+      window.__pearEvent(name, data)
+    } else {
+      earlyEvents.push([name, data])
+    }
+  }
   function connect () {
     ws = new WebSocket('ws://' + location.host + '/ws?t=' + encodeURIComponent(token))
     ws.onopen = () => { while (queue.length) ws.send(queue.shift()) }
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data)
-      if (msg.type === 'response') window.__pearResponse(msg.id, msg.result)
-      else if (msg.type === 'event') window.__pearEvent(msg.name, msg.data)
+      if (msg.type === 'response' && typeof window.__pearResponse === 'function') window.__pearResponse(msg.id, msg.result)
+      else if (msg.type === 'event') deliverEvent(msg.name, msg.data)
     }
     ws.onclose = () => setTimeout(connect, 1000)
   }
@@ -136,7 +148,11 @@ async function main () {
   const openLink = (link) => {
     if (!opts.open) return
     const [cmd, args] = openCommand(link)
-    try { spawn(cmd, args, { stdio: 'ignore', detached: true }).unref() } catch {}
+    try {
+      const child = spawn(cmd, args, { stdio: 'ignore', detached: true })
+      child.on('error', (err) => log('host', 'openLink failed: ' + err.message))
+      child.unref()
+    } catch {}
   }
   const tokenPath = path.join(opts.dataDir, 'auth.token')
   let token
@@ -162,15 +178,21 @@ async function main () {
   // The app has no window of its own, so when it opened the browser itself
   // it quits a while after the last tab closes. A reload reconnects within a
   // second. With --no-open (run as a service or from a script) it stays up.
+  let stopping = false
   let idleTimer = null
   const IDLE_EXIT_MS = 60 * 1000
   const FIRST_TAB_GRACE_MS = 3 * 60 * 1000
+  const stop = async () => {
+    if (stopping) return
+    stopping = true
+    await worklet.stop()
+    process.exit(0)
+  }
   const armIdleExit = (ms) => {
     if (!opts.open || idleTimer) return
     idleTimer = setTimeout(async () => {
       log('host', 'no open tabs, quitting')
-      await worklet.stop()
-      process.exit(0)
+      await stop()
     }, ms)
   }
   const cancelIdleExit = () => { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null } }
@@ -178,8 +200,12 @@ async function main () {
     const line = JSON.stringify({ type: 'event', name, data })
     for (const ws of clients) { try { ws.send(line) } catch {} }
   })
+  worklet.on('error', (err) => {
+    log('host', 'worklet error: ' + (err?.message || err))
+  })
   worklet.on('exit', ({ code, signal }) => {
     log('host', 'worklet exited code=' + code + ' signal=' + signal)
+    if (stopping) return
     console.error('PearCircle watcher stopped unexpectedly. See ' + logPath)
     process.exit(1)
   })
@@ -212,7 +238,13 @@ async function main () {
       res.end(BRIDGE_JS)
     } else if (url.pathname === '/app-ui.bundle') {
       res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
-      fs.createReadStream(uiBundle).pipe(res)
+      const stream = fs.createReadStream(uiBundle)
+      stream.on('error', (err) => {
+        log('host', 'uiBundle read error: ' + err.message)
+        if (!res.headersSent) res.writeHead(500)
+        res.end()
+      })
+      stream.pipe(res)
     } else {
       res.writeHead(404); res.end()
     }
@@ -225,6 +257,7 @@ async function main () {
     wss.handleUpgrade(req, socket, head, (ws) => {
       clients.add(ws)
       cancelIdleExit()
+      ws.on('error', (err) => log('host', 'ws error: ' + err.message))
       ws.on('close', () => { clients.delete(ws); if (clients.size === 0) armIdleExit(IDLE_EXIT_MS) })
       ws.on('message', async (raw) => {
         let msg
@@ -244,6 +277,13 @@ async function main () {
     })
   })
 
+  server.on('error', async (err) => {
+    log('host', 'server error: ' + err.message)
+    console.error('PearCircle watcher server failed: ' + err.message)
+    stopping = true
+    try { await worklet.stop() } catch {}
+    process.exit(1)
+  })
   server.listen(opts.port, '127.0.0.1', () => {
     const link = 'http://127.0.0.1:' + opts.port + '/?t=' + token
     console.log('PearCircle watcher is running as "' + opts.label + '".')
@@ -252,7 +292,6 @@ async function main () {
     armIdleExit(FIRST_TAB_GRACE_MS)
   })
 
-  const stop = async () => { await worklet.stop(); process.exit(0) }
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
 }
