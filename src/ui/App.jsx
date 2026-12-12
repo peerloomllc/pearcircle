@@ -404,13 +404,12 @@ export function App () {
   // to close Settings.
   useBackHandler(useCallback(() => {
     if (!sheet) return false
-    // Trip detail → back to the trips list (preserve list scroll/state),
-    // matches the in-sheet ‹ button.
-    if (sheet.name === 'tripDetail') { setSheet({ name: 'trips' }); return true }
-    // Any sheet that stashed a returnTo (e.g. seeders opened from Settings)
-    // restores the previous sheet so the hardware/swipe back gesture mirrors
-    // the in-sheet ‹ button instead of jumping to root.
+    // Any sheet that stashed a returnTo (e.g. a peer's tripDetail or seeders
+    // opened from Settings) restores the previous sheet so hardware/swipe back
+    // mirrors the in-sheet button instead of dropping context.
     if (sheet.returnTo) { setSheet(sheet.returnTo); return true }
+    // Trip detail without a returnTo -> back to the user's own trips list.
+    if (sheet.name === 'tripDetail') { setSheet({ name: 'trips' }); return true }
     closeSheet()
     return true
   }, [sheet, closeSheet]), !!sheet)
@@ -765,7 +764,8 @@ export function App () {
     if (!migrationNudge) return
     setMigrationBusy(true)
     try {
-      await pear.call('circle:join', { invite: migrationNudge.invite })
+      const r = await pear.call('circle:join', { invite: migrationNudge.invite })
+      if (r?.ok === false || !r?.circleId) throw new Error(r?.error || 'Could not join new circle')
       try { await pear.call('circle:leave', { circleId: migrationNudge.oldCircleId }) } catch {}
       setMigrationNudge(null)
       refresh()
@@ -900,10 +900,10 @@ export function App () {
         />
       </SheetContainer>
       <SheetContainer open={sheet?.name === 'create'}>
-        <CreateView onClose={closeSheet} onCreated={onCircleCreated} setSheet={setSheet} />
+        <CreateView open={sheet?.name === 'create'} onClose={closeSheet} onCreated={onCircleCreated} setSheet={setSheet} />
       </SheetContainer>
       <SheetContainer open={sheet?.name === 'join'}>
-        <JoinView onClose={closeSheet} onJoined={onCircleJoined} initialInvite={sheet?.name === 'join' ? sheet.invite : undefined} />
+        <JoinView open={sheet?.name === 'join'} onClose={closeSheet} onJoined={onCircleJoined} initialInvite={sheet?.name === 'join' ? sheet.invite : undefined} />
       </SheetContainer>
       <SheetContainer open={sheet?.name === 'invite'}>
         {sheet?.name === 'invite' && (
@@ -1503,11 +1503,19 @@ function SheetContainer ({ open, children }) {
   )
 }
 
-function CreateView ({ onClose, onCreated }) {
+function CreateView ({ open = true, onClose, onCreated }) {
   const [name, setName] = useState('')
   const [creating, setCreating] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
+
+  useEffect(() => {
+    if (!open) {
+      setName('')
+      setResult(null)
+      setError(null)
+    }
+  }, [open])
 
   const submit = async () => {
     if (!name.trim()) return
@@ -2226,21 +2234,29 @@ function OldSeederRows ({ active = true, reload = 0 }) {
   )
 }
 
-function JoinView ({ onClose, onJoined, initialInvite }) {
+function JoinView ({ open = true, onClose, onJoined, initialInvite }) {
   const [invite, setInvite] = useState(initialInvite ?? '')
-  // Reseed the invite field when the parent re-opens the sheet with a
-  // fresh deep-link URL. Without this the textarea sticks to whatever
-  // the user last typed.
-  useEffect(() => {
-    if (typeof initialInvite === 'string') setInvite(initialInvite)
-  }, [initialInvite])
   const [joining, setJoining] = useState(false)
   const [error, setError] = useState(null)
-  // Set when the worklet reports we re-joined a circle we're already in
-  // (idempotent join, alreadyJoined: true). We still let the user open it,
-  // but with a clear "already a member" notice instead of a silent
-  // fake-success that looks identical to a fresh join.
   const [already, setAlready] = useState(null) // { circleId, name } | null
+
+  // Reseed the invite field when the parent re-opens the sheet with a
+  // fresh deep-link URL, and clear stale "already a member" / error state
+  // whenever the sheet closes or receives a new invite.
+  useEffect(() => {
+    if (typeof initialInvite === 'string') {
+      setInvite(initialInvite)
+      setAlready(null)
+      setError(null)
+    }
+  }, [initialInvite])
+  useEffect(() => {
+    if (!open) {
+      setAlready(null)
+      setError(null)
+      if (typeof initialInvite !== 'string') setInvite('')
+    }
+  }, [open, initialInvite])
 
   const onScan = async () => {
     setError(null)
@@ -2263,6 +2279,8 @@ function JoinView ({ onClose, onJoined, initialInvite }) {
         if (r.alreadyJoined) {
           setAlready({ circleId: r.circleId, name: typeof r.name === 'string' && r.name ? r.name : null })
         } else {
+          setInvite('')
+          setAlready(null)
           onJoined(r.circleId)
         }
       } else if (r?.error) {
@@ -2283,7 +2301,7 @@ function JoinView ({ onClose, onJoined, initialInvite }) {
   if (already) {
     return (
       <div style={s.screen}>
-        <BackBar onBack={onClose} title='Join Circle' />
+        <BackBar onBack={() => { setAlready(null); onClose() }} title='Join Circle' />
         <div style={s.section}>
           <p style={{ fontSize: typography.subheading.fontSize, fontWeight: typography.subheading.fontWeight, marginTop: 0, marginBottom: spacing.sm }}>
             You're already a member
@@ -2292,7 +2310,7 @@ function JoinView ({ onClose, onJoined, initialInvite }) {
             {already.name ? `You've already joined "${already.name}".` : "You've already joined this circle."}
           </p>
         </div>
-        <button style={s.primaryBtn} onClick={() => onJoined(already.circleId)}>
+        <button style={s.primaryBtn} onClick={() => { const id = already.circleId; setAlready(null); onJoined(id) }}>
           {already.name ? `Open ${already.name}` : 'Open circle'}
         </button>
       </div>
@@ -2455,6 +2473,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
         pear.call('circles:getAll'),
         pear.call('circles:peers'),
       ])
+      if (all?.ok === false) throw new Error(all.error || 'circles:getAll failed')
       // Defensive filter: hide circles whose owner has marked them
       // deleted. The worklet's init-cleanup sweep usually catches stale
       // tombstones on cold-start, but if a deletion lands mid-session
@@ -2479,22 +2498,27 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
   useEffect(() => {
     refresh()
     const id = setInterval(refresh, 3000)
-    pear.on('peer:connected', refresh)
-    pear.on('peer:disconnected', refresh)
-    pear.on('circle:writer:added', refresh)
-    // Repair lifecycle: refresh promptly so the needs-repair / Repairing…
-    // banners flip without waiting for the next ~3s poll.
-    pear.on('circle:degraded', refresh)
-    pear.on('circle:repairing', refresh)
-    pear.on('circle:repaired', refresh)
-    pear.on('ready', refresh)
+    const offs = [
+      pear.on('peer:connected', refresh),
+      pear.on('peer:disconnected', refresh),
+      pear.on('circle:writer:added', refresh),
+      // Repair lifecycle: refresh promptly so the needs-repair / Repairing...
+      // banners flip without waiting for the next ~3s poll.
+      pear.on('circle:degraded', refresh),
+      pear.on('circle:repairing', refresh),
+      pear.on('circle:repaired', refresh),
+      pear.on('ready', refresh),
+    ]
     // Load mute set from the shell once on mount; toggleMute keeps state
     // in sync after that without re-fetching.
     pear.call('shell:notif:mute:list').then((r) => {
       const arr = r?.mutes
       if (Array.isArray(arr)) setMutedPlaces(new Set(arr))
     }).catch(() => {})
-    return () => clearInterval(id)
+    return () => {
+      clearInterval(id)
+      for (const off of offs) if (typeof off === 'function') off()
+    }
   }, [refresh])
 
   const toggleMute = useCallback(async (place) => {
@@ -2918,7 +2942,8 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
     setDeleteError(null)
     setDeletingPlaceId(place.id)
     try {
-      await pear.call('place:delete', { circleId: place.circleId, placeId: place.id })
+      const r = await pear.call('place:delete', { circleId: place.circleId, placeId: place.id })
+      if (r?.ok === false) throw new Error(r.error || 'Could not delete place')
       setConfirmingDeletePlace(null)
       // Close any open edit form pointing at the just-deleted place, and the
       // detail sheet it was opened from -- it now describes nothing.
@@ -3641,6 +3666,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
               id: selectedPlace.id,
               name: selectedPlace.name,
               radiusMeters: selectedPlace.radiusMeters,
+              type: selectedPlace.type,
             })
             setShowAddPlace(false)
             setConfirmingDeletePlace(null)
@@ -4295,8 +4321,8 @@ const CircleMap = React.forwardRef(function CircleMap (
       }
     })
 
-    map.on('load', () => {
-      map.addSource('places', { type: 'geojson', data: emptyFC() })
+    const ensurePlaceLayers = () => {
+      if (!map.getSource('places')) map.addSource('places', { type: 'geojson', data: emptyFC() })
       // Place geofences only render at neighborhood-or-closer zoom.
       // Below that, a fixed-size pin is much larger than the place's
       // pixel radius, which made the pin look like it had drifted
@@ -4304,21 +4330,29 @@ const CircleMap = React.forwardRef(function CircleMap (
       // persistent "where is X" indicator) the only thing the user
       // sees at city/country zoom; the geofence reappears as you zoom
       // back in to street level.
-      map.addLayer({
-        id: 'places-fill', type: 'fill', source: 'places',
-        paint: {
-          'fill-color': '#7ec4cf',
-          'fill-opacity': ['interpolate', ['linear'], ['zoom'], 12, 0, 14, 0.18],
-        },
-      })
-      map.addLayer({
-        id: 'places-stroke', type: 'line', source: 'places',
-        paint: {
-          'line-color': '#7ec4cf',
-          'line-width': 2,
-          'line-opacity': ['interpolate', ['linear'], ['zoom'], 12, 0, 14, 1],
-        },
-      })
+      if (!map.getLayer('places-fill')) {
+        map.addLayer({
+          id: 'places-fill', type: 'fill', source: 'places',
+          paint: {
+            'fill-color': '#7ec4cf',
+            'fill-opacity': ['interpolate', ['linear'], ['zoom'], 12, 0, 14, 0.18],
+          },
+        })
+      }
+      if (!map.getLayer('places-stroke')) {
+        map.addLayer({
+          id: 'places-stroke', type: 'line', source: 'places',
+          paint: {
+            'line-color': '#7ec4cf',
+            'line-width': 2,
+            'line-opacity': ['interpolate', ['linear'], ['zoom'], 12, 0, 14, 1],
+          },
+        })
+      }
+    }
+    map.on('style.load', ensurePlaceLayers)
+    map.on('load', () => {
+      ensurePlaceLayers()
       // Member pins are HTML markers (pear bubbles with avatar inside),
       // managed in the data-sync effect below. Markers handle their own
       // click events.
@@ -4423,8 +4457,11 @@ const CircleMap = React.forwardRef(function CircleMap (
       syncMembers(map, data, selectedPubkey, connectedPubkeys, myPubkey, markerStatesRef.current, markerTapRef, ensureRaf, layoutCtxRef.current)
     }
     if (map.isStyleLoaded()) apply()
-    else map.once('load', apply)
-  }, [data, selectedPubkey, connectedPubkeys, myPubkey, ensureRaf])
+    else {
+      map.once('style.load', apply)
+      return () => { try { map.off('style.load', apply) } catch {} }
+    }
+  }, [data, selectedPubkey, connectedPubkeys, myPubkey, ensureRaf, tileStyleUrl])
 
   return (
     <div style={s.mapWrap}>
@@ -5213,6 +5250,7 @@ function CirclesSection ({ active = true, onChanged }) {
     setError(null)
     try {
       const r = await pear.call('circle:rename', { circleId: editingId, name: trimmed })
+      if (r?.ok === false) throw new Error(r.error || 'Could not rename circle')
       const finalName = r?.name || trimmed
       setList(prev => prev.map(x => x.circleId === editingId ? { ...x, name: finalName } : x))
       setEditingId(null)
@@ -5532,7 +5570,8 @@ function CirclesSection ({ active = true, onChanged }) {
           onConfirm={async () => {
             setRemovingWatcherBusy(true)
             try {
-              await pear.call('watcher:remove', { circleId: removingWatcher.circleId, pubkey: removingWatcher.pubkey })
+              const r = await pear.call('watcher:remove', { circleId: removingWatcher.circleId, pubkey: removingWatcher.pubkey })
+              if (r?.ok === false) throw new Error(r.error || 'Could not remove watcher')
               setRemovingWatcher(null)
               await refresh()
             } catch (e) {
@@ -6291,7 +6330,8 @@ function LocationSharingSection ({ active = true, sharing, setSharingForCircle, 
     const { circleId, value } = tripConfirming
     setTripPendingId(circleId)
     try {
-      await pear.call('trips:sharing:set', { circleId, enabled: value })
+      const r = await pear.call('trips:sharing:set', { circleId, enabled: value })
+      if (r?.ok === false) throw new Error(r.error || 'Could not update trip sharing')
       setTripSharing((prev) => ({ ...prev, [circleId]: value }))
     } catch {
       // Leave the switch where it was; the user can retry.
@@ -8430,32 +8470,35 @@ function TripsView ({ active, ownerPubkey, myPubkey, ownerName, distanceUnit, ti
   const targetPubkey = ownerPubkey || myPubkey
   const isSelf = !ownerPubkey || ownerPubkey === myPubkey
 
+  const loadSeqRef = useRef(0)
   const refresh = useCallback(async () => {
     if (!targetPubkey) return
+    const seq = ++loadSeqRef.current
     try {
       const r = await callWithTimeout('trips:listFor', { pubkey: targetPubkey })
+      if (seq !== loadSeqRef.current) return
+      if (r?.ok === false) throw new Error(r.error || 'Failed to load trips')
       const list = Array.isArray(r?.trips) ? r.trips : []
       list.sort((a, b) => (b.startTs ?? 0) - (a.startTs ?? 0))
       setTrips(list)
       setError(null)
     } catch (e) {
+      if (seq !== loadSeqRef.current) return
       setError(e?.code === 'IPC_TIMEOUT' ? 'Loading trips is taking too long. Please try again.' : (e?.message || 'Failed to load trips'))
       setTrips([])
     }
   }, [targetPubkey])
 
-  // Refresh on mount and whenever the sheet is reopened. The
-  // `trip:completed` listener registers once at component lifetime;
-  // pear.on has no unsubscribe in this codebase, so we gate the
-  // refresh on the latest `active` value via a ref so stale-closure
-  // refreshes don't fire while the sheet is hidden. Listener only
-  // refreshes the self view (a peer's trip completing fires on their
-  // device, not ours — replication arrives later via apply, which
-  // doesn't emit an event today).
+  useEffect(() => {
+    setTrips(null)
+    setError(null)
+  }, [targetPubkey])
+
   const activeRef = useRef(active)
   useEffect(() => { activeRef.current = active }, [active])
   useEffect(() => {
-    pear.on('trip:completed', () => { if (activeRef.current && isSelf) refresh() })
+    const off = pear.on('trip:completed', () => { if (activeRef.current && isSelf) refresh() })
+    return () => { if (typeof off === 'function') off() }
   }, [refresh, isSelf])
   useEffect(() => {
     if (active) refresh()
@@ -8546,7 +8589,8 @@ function TripDetailView ({ startTs, ownerPubkey, myPubkey, ownerName, distanceUn
       // tombstones to every per-circle autobase containing the trip.
       // Most users want "just gone everywhere"; advanced scope chooser
       // (local-only / circle-only) is deferred until a real need emerges.
-      await pear.call('trips:delete', { startTs, scope: 'all' })
+      const r = await pear.call('trips:delete', { startTs, scope: 'all' })
+      if (r?.ok === false) throw new Error(r.error || 'Failed to delete trip')
       setConfirmingDelete(false)
       onBack()
     } catch (e) {
