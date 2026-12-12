@@ -54,6 +54,12 @@ function on(event, fn) {
     _bufferedEvents.delete(event)
     for (const data of buffered) fn(data)
   }
+  return () => {
+    const list = _eventHandlers.get(event)
+    if (!list) return
+    const idx = list.indexOf(fn)
+    if (idx !== -1) list.splice(idx, 1)
+  }
 }
 
 window.__pearResponse = (id, result) => {
