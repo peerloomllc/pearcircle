@@ -21,10 +21,6 @@
 //                               the per-circle Autobase is the canonical
 //                               cross-peer record.
 
-// Fix hypercore's crash after a flush before any core opens
-// (see lib/hypercoreSnapshotPatch.js).
-require('./lib/hypercoreSnapshotPatch').applySnapshotFlushFix(require('hypercore/lib/session-state'))
-
 const Corestore = require('corestore')
 const Hyperbee = require('hyperbee')
 const Hyperswarm = require('hyperswarm')
@@ -84,7 +80,6 @@ const { shouldAttemptAppend, nextAppendHealth } = require('./lib/appendHealth')
 const { shouldEmit, coverageSummary } = require('./lib/lastKnownDiag')
 const { shouldHealSelfTip } = require('./lib/lastKnownHeal')
 const { blindnessVerdict } = require('./lib/blindnessCheck')
-const { applyEncryptionReloadFix } = require('./lib/hypercoreEncryptionPatch')
 const { repairEscalated: repairValueEscalated, recordRepairFailure, shouldRetryStagedRepair, shouldArmStagedRepairTimer, STAGED_REPAIR_RETRY_MS } = require('./lib/repairRetry')
 const { shouldSwallowFault, parseConflictLog } = require('./lib/conflictSeatbelt')
 const { writerRewindStatus } = require('./lib/rewindGuard')
@@ -5859,8 +5854,7 @@ async function leaveSeederCircle (circleId) {
   }
   // Wipe the blocks of every core only this circle used. clear() deletes the
   // stored block data (the ciphertext positions and view entries); only the
-  // small tree metadata stays. Hypercore.purge() is not usable here: in
-  // hypercore 11.29 it calls a core method that does not exist.
+  // small tree metadata stays.
   let cleared = 0
   for (const key of plan.clear) {
     try {
@@ -8235,16 +8229,6 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   // Arm the append-stall tracer before any core exists, so the patched get is
   // the one every core inherits (investigation 2026-07-24).
   patchHypercoreGet()
-  // Repair hypercore's DefaultEncryption._reload before any core is opened.
-  // Without it, a peer core whose compat flag flips mid-open (which is every
-  // core opened by key with no manifest, once its manifest replicates) loses
-  // its block key and decrypts to noise for the rest of the session.
-  try {
-    const r = applyEncryptionReloadFix(require('hypercore'), b4a)
-    mark('hypercore:encryption-reload-fix', r)
-  } catch (e) {
-    mark('hypercore:encryption-reload-fix', { applied: false, reason: 'threw', err: e?.message })
-  }
 
   // Retry on lock errors: BareKit may restart the worklet before the prior
   // instance has released the corestore lock file.
