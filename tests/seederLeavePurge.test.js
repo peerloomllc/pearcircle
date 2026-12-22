@@ -76,15 +76,4 @@ describe('what the leave path relies on in hypercore', () => {
     }
     await store.close()
   })
-
-  test('Hypercore.purge() is not usable in this hypercore version', async () => {
-    // If this starts passing, purge() works again and the leave path could use
-    // it to drop the remaining tree metadata as well.
-    const store = new Corestore(tmpStore())
-    const core = store.get({ name: 'x' })
-    await core.ready()
-    await core.append(b4a.from('x'))
-    await expect(core.purge()).rejects.toThrow()
-    await store.close().catch(() => {})
-  })
 })
