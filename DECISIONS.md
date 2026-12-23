@@ -2,6 +2,13 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-22 - iPhones sleep when parked and keep GPS running during a drive
+Tier: T2
+Context: iOS ended PearCircle about 35 s after it was left, also during a drive. Proposal `proposals/2026-12-22-iphone-sleep.md`. Measuring it on the iPhone SE with a simulated drive showed a second cause of missing trips: with a distance filter set, iOS 16.4 and later suspends an app that runs `startUpdatingLocation` next to significant-change monitoring, so GPS points came in short bursts even while the app was alive.
+Choice: Parked, the app closes its connections and sleeps. A location event wakes it. While GPS follows a drive it stays awake. In "tracking" mode there is no distance filter; `didUpdateLocations` drops moves under 5 m instead.
+Alternatives considered: (a) Drop significant-change monitoring while tracking - it is what restarts the app if iOS ends it mid-drive. (b) Show the blue location indicator - it takes over the pill from navigation apps (2026-06-05).
+Consequences: The same 4 minute drive went from 33 to 239 seconds with a GPS point. The app no longer gets ended, which had hidden that GPS could stay on: the motion sensor can keep saying "moving" on a parked phone. So the mode is checked every minute in the background, and the sensor is ignored 10 minutes after the last real move. Not tested on a real drive.
+
 ## 2026-12-07 - A Place can have a type, picked apart from its name
 
 Tier: T2. Proposal `proposals/2026-12-07-place-type.md`, approved by Tim (PR #300).
