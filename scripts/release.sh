@@ -778,6 +778,34 @@ if $PUBLISH_APP_STORE; then
   node_modules/.bin/bare-pack --host ios-arm64 --linked --defer fs --defer path src/bare.js -o assets/bare-ios.bundle
 fi
 
+fi # end NEEDS_BUILD
+
+# ---------------------------------------------------------------------------
+# 1b. Generate release notes from git log / merge commits (step 5 of the pipeline,
+# ahead of the builds)
+#
+# They are built into the app for its What's new pop-up: release_write_notes puts
+# them in whats-new.json, and the UI is bundled again to take them in.
+#
+# Strategy (no gh pr list needed):
+#   a) Find the commit that the previous vX.Y.Z tag points to.
+#   b) Walk git log from that point to HEAD.
+#   c) Each merge commit (two parents) is treated as a merged PR.
+#      - The merge commit subject becomes the PR title.
+#      - Lines after a blank line in the commit body become the summary,
+#        honouring the "## Summary" section if present (same as before).
+#   d) Non-merge commits are grouped under "Other commits" as a bullet list.
+#
+# If GITHUB_TOKEN is available we attempt to enrich merge-commit titles with
+# the real PR title from the GitHub API, but this is purely cosmetic and the
+# script continues without it if the API call fails.
+# ---------------------------------------------------------------------------
+release_write_notes
+
+if $NEEDS_BUILD; then
+
+npm run build:ui
+
 # ---------------------------------------------------------------------------
 # 2. Native project preparation
 #
@@ -886,24 +914,6 @@ release_write_checksums
 
 fi # end NEEDS_BUILD
 
-# ---------------------------------------------------------------------------
-# 5. Generate release notes from git log / merge commits
-#
-# Strategy (no gh pr list needed):
-#   a) Find the commit that the previous vX.Y.Z tag points to.
-#   b) Walk git log from that point to HEAD.
-#   c) Each merge commit (two parents) is treated as a merged PR.
-#      - The merge commit subject becomes the PR title.
-#      - Lines after a blank line in the commit body become the summary,
-#        honouring the "## Summary" section if present (same as before).
-#   d) Non-merge commits are grouped under "Other commits" as a bullet list.
-#
-# If GITHUB_TOKEN is available we attempt to enrich merge-commit titles with
-# the real PR title from the GitHub API, but this is purely cosmetic and the
-# script continues without it if the API call fails.
-# ---------------------------------------------------------------------------
-release_write_notes
-
 # Seeder builds and store publishing were removed on 2026-10-14: PeerLoom
 # Seeder (peerloomllc/peerloom-seeder) is now the one seeder for every app.
 
@@ -999,6 +1009,7 @@ fi
 # source into the release commit.
 _bump_paths=(
   app.json
+  whats-new.json
   "${XCODE_PROJECT:-ios/PearCircle.xcodeproj/project.pbxproj}"
 )
 _bump_existing=()
