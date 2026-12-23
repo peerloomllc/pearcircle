@@ -1,6 +1,6 @@
 # Let iPhones put PearCircle to sleep instead of ending it
 
-**Status**: Proposed 2026-12-22.
+**Status**: Approved 2026-12-22 by Tim. Sharing on the iPhone SE is paused during the tests. There will be no real drive before release, so that stays untested.
 
 **Goal**: Stop iOS ending PearCircle soon after it is left, without losing location updates, Place alerts or drives.
 
@@ -60,15 +60,10 @@ On the iPhone SE:
 5. Ended on purpose in the middle of a drive: the trip still comes out, as `scripts/ios-sim-trip-smoke.sh` checks now.
 6. `npm run verify`, with unit tests for the sleep rule and `app:woken`.
 
-A simulated drive does not trigger the iPhone's motion sensor, so **one real drive is needed before release**. The iPhone SE has no SIM card, so its trip would reach others once it is back on Wi-Fi.
+A simulated drive does not trigger the iPhone's motion sensor, so waking on movement cannot be tested this way. Only a real drive would show it, and none is planned.
 
 **Keeping fake positions away from real people.** A simulated location applies to the whole phone, and the PearCircle on the iPhone SE is in 2 circles. Its sharing has to be paused in both during the tests, and the tests run in a separate copy of the app (`com.pearcircle.sleeptest`) with a circle of its own.
 
 ## Rollback
 
 Remove the call to `sleepWithApp` and the shell rule. The app goes back to being ended by iOS and started again on the next event. Nothing stored changes.
-
-## Questions for Tim
-
-1. May I pause sharing in both circles on the iPhone SE during the tests, and turn it back on afterwards? Recommended: yes.
-2. Can you take the iPhone SE on one real drive before this is released? Recommended: yes. Merging can happen before that.
