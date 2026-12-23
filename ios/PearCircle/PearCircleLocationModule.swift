@@ -65,6 +65,9 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
   // behavior identical to pre-adaptive until the worklet's first
   // setMode call lands.
   private var currentMode: String = "tracking"
+  // Meters between two fixes worth passing on.
+  private static let MIN_MOVE: CLLocationDistance = 5
+  private var lastEmitted: CLLocation?
   // FIFO of region events that fired while no JS listener was attached.
   // Flushed in startObserving when the shell side wires up the
   // NativeEventEmitter listener.
@@ -469,7 +472,12 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     guard let loc = locations.last else { return }
     // A fresh fix satisfies any in-flight one-shot, so its timeout/last-known
     // fallback should not fire.
+    // Unless it answers a one-shot, pass on only a real move (see applyModeTuning).
+    let answersOneShot = singleFixPending
     singleFixPending = false
+    let moved = lastEmitted.map { loc.distance(from: $0) >= PearCircleLocationModule.MIN_MOVE } ?? true
+    guard answersOneShot || moved || pendingSelfRecenter else { return }
+    lastEmitted = loc
     emitLocation(loc)
     // Arm the self-region on the first fix, or re-center it after an
     // exit (Tier 1 B). No churn while the user stays inside the circle;
@@ -600,7 +608,7 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     // monitoring runs on its own OS-managed pipeline and is unaffected
     // by this knob).
     m.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
-    // 5m (was 10m, foreground-refresh 2026-05-29): tightens how often a
+    // MIN_MOVE, 5m (was 10m, foreground-refresh 2026-05-29): tightens how often a
     // moving device republishes so the map and trip polylines refresh
     // sooner. Still well above kCLDistanceFilterNone, which fires on
     // every raw GPS sample and pins the radio -- the battery posture
@@ -608,7 +616,6 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     // SLC-backed adaptive idle) is unchanged. Note this knob only
     // affects a device that is actually moving; the stationary-staleness
     // case is handled by requestSingleFix on foreground.
-    m.distanceFilter = 5
     // Pausing is now per-mode, not fixed on. See applyModeTuning.
     applyModeTuning(m)
     // allowsBackgroundLocationUpdates needs UIBackgroundModes "location"
@@ -659,9 +666,14 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     if currentMode == "tracking" {
       mgr.pausesLocationUpdatesAutomatically = false
       mgr.activityType = .automotiveNavigation
+      // With a distance filter set, iOS 16.4 and later suspends an app that
+      // runs this next to significant-change monitoring, GPS on or not. So no
+      // filter here; didUpdateLocations drops the small moves instead.
+      mgr.distanceFilter = kCLDistanceFilterNone
     } else {
       mgr.pausesLocationUpdatesAutomatically = true
       mgr.activityType = .other
+      mgr.distanceFilter = PearCircleLocationModule.MIN_MOVE
     }
   }
 
