@@ -24,6 +24,8 @@ import { Tour } from './components/Tour.jsx'
 import { scanQr as scanQrInPage } from './scanQr.js'
 import { RepairBanner, RepairingBanner, RepairConfirmModal, REPAIR_ESCALATE_MS } from './components/RepairBanners.jsx'
 import appConfig from '../../app.json'
+import RELEASE_NOTES from '../../whats-new.json'
+import { whatsNew, boldParts } from './whatsNew.js'
 
 const APP_VERSION = appConfig?.expo?.version ?? '0.0.0'
 import { downloadRegion, estimateTilesInBbox } from './lib/regionDownload.js'
@@ -527,6 +529,8 @@ export function App () {
   // Street / Satellite button while the tour points at it.
   const [tourAnchor, setTourAnchor] = useState(null)
   const [onboardingLoaded, setOnboardingLoaded] = useState(false)
+  // The notes to show after an update, or null.
+  const [newNotes, setNewNotes] = useState(null)
   // Status bar icon tint: light (white) icons on dark surfaces, dark
   // icons on the bare map view. The bare map area is the only place
   // where the status bar sits over a light background; every other
@@ -549,15 +553,16 @@ export function App () {
       !!sheet ||
       primingVisible ||
       donateReminderVisible ||
+      !!newNotes ||
       (onboardingLoaded && !onboardingComplete) ||
       tourPending ||
       bannerShowing ||
       batteryBannerShowing
     const style = overlayShowing ? 'light' : 'dark'
     pear.call('shell:statusBar:set', { style }).catch(() => {})
-  }, [sheet, primingVisible, donateReminderVisible, onboardingLoaded, onboardingComplete, tourPending, permissionStatus, bannerDismissed, battery.supported, battery.exempt, batteryBannerDismissed])
+  }, [sheet, primingVisible, donateReminderVisible, newNotes, onboardingLoaded, onboardingComplete, tourPending, permissionStatus, bannerDismissed, battery.supported, battery.exempt, batteryBannerDismissed])
   // Next "what's new" tour to show, or null. See FEATURE_TOURS.
-  const featureTourId = (!WATCH_ONLY && onboardingLoaded && onboardingComplete && !tourPending && featureToursSeen)
+  const featureTourId = (!WATCH_ONLY && !newNotes && onboardingLoaded && onboardingComplete && !tourPending && featureToursSeen)
     ? (FEATURE_TOUR_IDS.find((t) => !featureToursSeen.includes(t)) ?? null)
     : null
   const persistOnboarding = useCallback(async (patch) => {
@@ -594,6 +599,7 @@ export function App () {
       setOnboardingComplete(!!r?.complete)
       setTourPending(!!r?.tourPending)
       setFeatureToursSeen(Array.isArray(r?.featureToursSeen) ? r.featureToursSeen : [])
+      if (typeof r?.complete === 'boolean' && !r.error) setNewNotes(readWhatsNew(r.complete))
       setOnboardingLoaded(true)
     }).catch(() => { setFeatureToursSeen([]); setOnboardingLoaded(true) })
     pear.on('ready', refresh)
@@ -940,7 +946,11 @@ export function App () {
           }}
         />
       )}
-      {donateReminderVisible && (
+      {/* Not over anything else that is open: it waits. */}
+      {newNotes && onboardingComplete && !tourPending && !sheet && !primingVisible && (
+        <WhatsNewModal sections={newNotes} onClose={() => setNewNotes(null)} />
+      )}
+      {donateReminderVisible && !newNotes && (
         <DonationReminderModal
           onDismiss={async () => {
             setDonateReminderVisible(false)
@@ -1008,6 +1018,76 @@ export function App () {
         return <Tour key={id} steps={FEATURE_TOURS[id]} onDone={finish} onSkip={finish} onStep={setTourAnchor} />
       })()}
     </>
+  )
+}
+
+// What's new (../proposals/2026-12-22-whats-new.md in the suite folder): the
+// notes since the last version this device saw, once after an update, and every
+// version from About. whats-new.json is written by scripts/release.sh,
+// whatsNew.js decides what to show.
+const WHATS_NEW_KEY = 'pc:whatsNewSeen'
+function readWhatsNew (used) {
+  // The desktop watcher cannot tell a new install from an update.
+  if (WATCH_ONLY) return null
+  try {
+    const seen = localStorage.getItem(WHATS_NEW_KEY)
+    const next = whatsNew(RELEASE_NOTES, { version: APP_VERSION, seen, used })
+    if (!next.sections && next.seen) localStorage.setItem(WHATS_NEW_KEY, next.seen)
+    return next.sections
+  } catch { return null }
+}
+
+function NoteSections ({ sections }) {
+  return sections.map((s) => (
+    <div key={s.title}>
+      <div style={{ ...typography.body, fontSize: 16, fontWeight: 400, textAlign: 'center', color: colors.primary, margin: `${spacing.md}px 0 ${spacing.sm}px` }}>{s.title}</div>
+      <ul style={{ margin: 0, paddingLeft: 20, ...typography.body, fontSize: 14, color: colors.text.secondary, lineHeight: 1.5 }}>
+        {s.items.map((item, i) => (
+          <li key={i} style={{ marginBottom: spacing.sm }}>
+            {boldParts(item).map((p, j) => p.bold ? <span key={j} style={{ color: colors.text.primary, fontWeight: 400 }}>{p.text}</span> : p.text)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  ))
+}
+
+function WhatsNewModal ({ sections, all = false, onClose }) {
+  useBackHandler(useCallback(() => { onClose(); return true }, [onClose]))
+  // Seen once it is on screen.
+  useEffect(() => { try { localStorage.setItem(WHATS_NEW_KEY, APP_VERSION) } catch {} }, [])
+  return createPortal(
+    <div onClick={(e) => { if (e.target === e.currentTarget) onClose() }} style={{
+      position: 'fixed', inset: 0, zIndex: 360,
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: 'rgba(0,0,0,0.75)', padding: spacing.lg,
+    }}>
+      <div role='dialog' aria-label="What's new in PearCircle" style={{
+        width: '100%', maxWidth: 360, maxHeight: '80vh',
+        fontFamily: typography.fontFamily,
+        background: colors.surface.card, borderRadius: radius.lg, padding: spacing.lg,
+        display: 'flex', flexDirection: 'column', boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
+      }}>
+        <div style={{ ...typography.heading, margin: 0, textAlign: 'center', color: colors.text.primary }}>What's new in PearCircle</div>
+        <div style={{ overflowY: 'auto', minHeight: 0, margin: `${spacing.sm}px 0 ${spacing.base}px` }}>
+          {all
+            ? RELEASE_NOTES.map((e) => (
+              <div key={e.version} style={{ marginBottom: spacing.lg }}>
+                <div style={{ ...typography.body, fontSize: 18, fontWeight: 400, textAlign: 'center', color: colors.text.primary, marginTop: spacing.md }}>{e.version}</div>
+                <NoteSections sections={e.sections} />
+              </div>
+            ))
+            : <NoteSections sections={sections} />}
+        </div>
+        <button onClick={onClose} style={{
+          flex: 'none', width: '100%', padding: '13px',
+          background: colors.primary, color: colors.text.onPrimary,
+          border: 'none', borderRadius: radius.md,
+          fontFamily: typography.fontFamily, fontSize: 15, fontWeight: 400, cursor: 'pointer',
+        }}>OK</button>
+      </div>
+    </div>,
+    document.body
   )
 }
 
@@ -7538,6 +7618,7 @@ function Collapsible ({ title, icon: Icon, open, onToggle, maxHeight = '480px', 
 
 function AboutView ({ onClose, initialExpand = null, onReplayOnboarding = null }) {
   const [walletModal, setWalletModal] = useState(false)
+  const [allNotes, setAllNotes] = useState(false)
   // Whether an installed app claims the lightning: scheme. Probed on BTC
   // tap; drives the donation sheet's hero (open-in-wallet vs copy/install).
   const [lnDetected, setLnDetected] = useState(false)
@@ -7716,6 +7797,8 @@ function AboutView ({ onClose, initialExpand = null, onReplayOnboarding = null }
       <div onClick={revealGeoDiag} style={{ textAlign: 'center', fontSize: 11, fontWeight: 300, color: colors.text.muted, paddingTop: spacing.base, paddingBottom: spacing.xs, fontFamily: typography.fontFamily, cursor: 'default' }}>
         v{APP_VERSION}
       </div>
+      <button onClick={() => setAllNotes(true)} style={{ display: 'block', margin: '0 auto', padding: spacing.sm, background: 'none', border: 'none', color: colors.primary, fontFamily: typography.fontFamily, fontSize: 13, fontWeight: 300, cursor: 'pointer' }}>What's new</button>
+      {allNotes && <WhatsNewModal all onClose={() => setAllNotes(false)} />}
 
       {walletModal && (
         <LightningWalletModal detected={lnDetected} onClose={() => setWalletModal(false)} />

@@ -1,0 +1,211 @@
+[
+  {
+    "version": "1.1.14",
+    "sections": [
+      {
+        "title": "Bug fixes",
+        "items": [
+          "Map places now stay visible when switching between Street and Satellite map views.",
+          "Editing a place now keeps its chosen type (such as Home or Work) instead of resetting it.",
+          "Closing the Create Circle or Join Circle screen now clears out old text and errors for the next time you open it.",
+          "Pressing the Android back button from a sub-screen now returns to the screen you came from instead of jumping back to the map.",
+          "Failed actions (such as saving settings, editing places, deleting trips or accepting a circle upgrade) now show an error instead of looking like they succeeded.",
+          "Fixed missed arrive/leave alerts when a location update had to be retried, and fixed battery charging badges not updating on place transitions.",
+          "Leaving a circle now fully clears its saved places and geofences on the device, and deleted trips stay deleted after syncing.",
+          "Improved startup, reconnect and background stability on mobile and fixed Watch Desktop shutting down cleanly when closed."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.13",
+    "sections": [
+      {
+        "title": "New features",
+        "items": [
+          "Add a place to several circles at once. When you create a place, every circle you can add to is listed, and you can tick as many as you like.",
+          "Give a place a type, such as Home, Work, School, Gym, Church, Park, Friends, Doctor, Store, Food or Airport, separate from its name."
+        ]
+      },
+      {
+        "title": "Improvements",
+        "items": [
+          "The circle buttons on the new place screen now wrap onto more rows instead of running off smaller screens."
+        ]
+      },
+      {
+        "title": "Bug fixes",
+        "items": [
+          "Fixed a crash after updates, restarts or the app running in the background when location access is set to \"only while using the app\". Location sharing now picks up again when you open the app."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.12",
+    "sections": [
+      {
+        "title": "Improvements",
+        "items": [
+          "Joining a circle is much faster. If the other person's phone isn't found straight away, PearCircle keeps looking instead of waiting up to 10 minutes.",
+          "Connections are more reliable on tricky networks. If a direct connection fails for any reason, PearCircle switches to the relay.",
+          "Opening a circle invite while PearCircle is already open now goes straight to joining without reloading the app."
+        ]
+      },
+      {
+        "title": "Bug fixes",
+        "items": [
+          "Opening an unknown PearCircle link now takes you to the main screen instead of a \"Go home\" page."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.11",
+    "sections": [
+      {
+        "title": "New features",
+        "items": [
+          "Choose how long you can stop before a trip ends: 5, 15 or 30 minutes, or 1 hour. A quick coffee or a long red light no longer splits one drive into several trips. Find it in Settings under Sharing"
+        ]
+      },
+      {
+        "title": "Improvements",
+        "items": [
+          "Shared trips take up much less space on everyone's phone. The route still follows the road, and your own phone keeps every detail of your trips"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.10",
+    "sections": [
+      {
+        "title": "Improvements",
+        "items": [
+          "A friendlier welcome: the setup screens you see when you first open PearCircle now use simple pictures instead of emoji. They show your circle on a map, your phone still sharing while it's in your pocket, and friends joining after you invite them. The pictures match your light or dark theme, stay still if you've turned on Reduce motion and scroll if your screen is small."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.9",
+    "sections": [
+      {
+        "title": "New features",
+        "items": [
+          "Satellite view: switch the map to satellite pictures and see houses, roads and trees around your circle. Turn it on in Settings > Display & map. It needs a free key from MapTiler, the map company that provides the pictures, and there's a link to get one right there.",
+          "Quick map switch: once satellite is set up, a new button on the map flips between street and satellite with one tap.",
+          "A short tour the first time you open this version shows you where to find it."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.8",
+    "sections": [
+      {
+        "title": "Privacy",
+        "items": [
+          "Scanning a QR code no longer uses Google's scanning library. Codes are read inside the app, and nothing about your scans goes to Google",
+          "Removed Google's Firebase code, which came bundled with notifications. It never ran, but it's gone completely now",
+          "Members' locations are no longer sent to OpenStreetMap to show a \"near\" street name. Places now show \"no place yet\" until you add your own",
+          "PearCircle asks for fewer permissions. Microphone, draw over other apps and storage access are gone, along with Google Play's install tracking"
+        ]
+      },
+      {
+        "title": "Improvements",
+        "items": [
+          "The Windows installer for PearCircle Watcher now lets you choose whether to install it just for you or for everyone on the PC, and where to put it"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.7",
+    "sections": [
+      {
+        "title": "New features",
+        "items": [
+          "Watch your circle from a computer. The new PearCircle Watcher for Mac, Windows and Linux shows your circle on a map. It never shares a location and does not show trips.",
+          "To add a computer, tap a circle's share button and choose \"Desktop watcher\" to make an invite for it.",
+          "Computers watching a circle appear in a separate \"Watching\" list in Settings > Circles. Anyone in the circle can remove one with the trash icon.",
+          "Everyone in the circle gets a notice when a computer starts watching."
+        ]
+      },
+      {
+        "title": "Security",
+        "items": [
+          "Live locations now go only to circle members and the computers they have approved."
+        ]
+      },
+      {
+        "title": "Bug fixes",
+        "items": [
+          "Fixed a rare crash that could stop the app from syncing until it was reopened."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.6",
+    "sections": [
+      {
+        "title": "New features",
+        "items": [
+          "**Back up your circles to PeerLoom Seeder.** PeerLoom Seeder is one seeder app for all your PeerLoom apps. Pair it with PearCircle by scanning its QR code. It keeps a copy of your circles so members can catch up even when nobody else's phone is online. Your circles stay private: the seeder can't read names or places.",
+          "**Choose which circles to back up.** Each circle has its own switch. Any member can add a seeder to a circle. Only the person who added it, the owner or a co-owner can remove it.",
+          "**Already have a PearCircle Seeder?** It keeps working. You can keep using it, switch to PeerLoom Seeder or use both."
+        ]
+      },
+      {
+        "title": "Improvements",
+        "items": [
+          "**One place for seeders.** Settings now shows all your seeders in one list. The same Scan button pairs either kind of seeder.",
+          "**Clearer feedback.** Pairing with a seeder or stopping one now shows a progress screen, then closes when it's done. If something goes wrong you see what happened, and you never get a \"Paired\" message for a pairing that failed.",
+          "**Seeders that sit behind a home router now connect.** If a direct connection fails, PearCircle reaches the seeder through the relay.",
+          "**Faster setup.** Seeders that are offline no longer slow things down."
+        ]
+      },
+      {
+        "title": "Bug fixes",
+        "items": [
+          "Seeders you stopped using no longer stay in your list.",
+          "When you stop using a seeder, it keeps your backup for 7 days in case another member still uses it.",
+          "The relay switch in Settings sometimes didn't appear after the app started. It now always shows.",
+          "Desktop seeder downloads are back on the latest release, and the seeder's update check no longer offers an older version"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "1.1.5",
+    "sections": [
+      {
+        "title": "New features",
+        "items": [
+          "**Back up your account.** Save your name, account and circles to one password-protected file. If you lose your phone or reinstall the app, restore it and everything comes back, including your place in each circle.",
+          "**Automatic backup.** Pick a folder once and PearCircle keeps your backup up to date there. Choose a folder that syncs to another device or the cloud and your circles are safe even if your phone is lost.",
+          "**Restore from the welcome screen.** Starting fresh on a new phone? Tap \"Restore from a backup\" and pick up where you left off.",
+          "**Co-owners.** A circle's owner can make other members co-owners. Co-owners can rename, recreate or delete the circle and remove members, so the circle keeps running even if the owner loses their phone.",
+          "**Hide old entries.** If someone reinstalled the app and now shows up twice, any member can hide the old entry once it hasn't been seen for 30 days. If that person turns out to still be around, they reappear on their own.",
+          "**Any member can export a circle.** Save a circle's name and Places to a file, optionally with a password, and import it later to start a fresh copy that you own."
+        ]
+      },
+      {
+        "title": "Improvements",
+        "items": [
+          "**Simpler Settings.** Settings is now seven sections instead of nine. Pausing your location and sharing trips are together under Sharing, all your alerts are under Notifications, and saving circles to a file has moved to Backup.",
+          "**Backup reminder.** If you haven't backed up in a while, a gentle reminder shows on the map.",
+          "**Tidier pop-ups.** Pop-up titles are now centered."
+        ]
+      },
+      {
+        "title": "Bug fixes",
+        "items": [
+          "Removing someone from a circle now sticks. Before, it could quietly undo itself if they had the app open."
+        ]
+      }
+    ]
+  }
+]
