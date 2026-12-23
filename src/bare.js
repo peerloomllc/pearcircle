@@ -559,6 +559,7 @@ let _lastAdaptiveMode = null   // null until the first emission; mirrors what th
 // trip-detector-independent signals escalate to "tracking" promptly.
 let _appForeground = false   // RN AppState 'active'; set via the app:state IPC
 let _motionMoving = false    // CoreMotion reported the device moving (iOS)
+let _movedAt = 0             // last fix or start of motion (ms)
 let _motionRecentUntil = 0   // motion still counts as "recent" until this ms timestamp
 let _motionGraceTimer = null // re-runs the driver when the grace window lapses
 // True once the first real location:update has been processed. The
@@ -572,6 +573,8 @@ let _locationUpdateSeen = false
 // briefly backgrounding the app mid-walk) doesn't flap the radio.
 const MOTION_GRACE_MS = 2 * 60 * 1000
 const TRIP_SETTLE_TICK_MS = 60 * 1000
+const MODE_CHECK_MS = 60 * 1000
+const MOTION_STALE_MS = 10 * 60 * 1000
 
 // Suppress duplicate `transition:applied` IPC emits when autobase
 // re-applies the same op (indexer reorganization on writer-add or
@@ -855,7 +858,10 @@ const send = (msg) => _ipcWrite(Buffer.from(JSON.stringify(msg) + '\n'))
 // moving, or within MOTION_GRACE_MS of the last moving->stationary
 // transition (the Q3 step-down grace window).
 function motionIsRecent () {
-  return _motionMoving || Date.now() < _motionRecentUntil
+  // The sensor can keep saying "moving" on a parked iPhone. Believe it only for
+  // a while after the last real move.
+  const stale = Bare.platform === 'ios' && Date.now() - _movedAt > MOTION_STALE_MS
+  return (_motionMoving && !stale) || Date.now() < _motionRecentUntil
 }
 
 // Adaptive iOS location-mode driver (proposals 2026-05-16, 2026-05-21).
@@ -865,6 +871,20 @@ function motionIsRecent () {
 // location:update, app:state, and motion:changed handlers and from the
 // motion grace timer. The shell ignores the event on non-iOS platforms,
 // so it is safe to run unconditionally.
+// The start of the 90 s in which "idle" is held back: the boot, or the last time
+// iOS woke this sleeping app for a location event (app:woken).
+let _wakeTs = _bootTs
+
+// iPhones: look again every minute while GPS is on in the background. Nothing
+// else runs the driver on a parked phone, so GPS would stay on. It used to go
+// unnoticed because iOS ended the app.
+let _modeCheckTimer = null
+function armModeCheck () {
+  clearTimeout(_modeCheckTimer)
+  if (Bare.platform !== 'ios' || _appForeground || _lastAdaptiveMode === 'idle') return
+  _modeCheckTimer = setTimeout(runLocationModeDriver, MODE_CHECK_MS)
+}
+
 function runLocationModeDriver () {
   armTripSettleTimer()
   const nextMode = nextEmittedMode(
@@ -874,7 +894,7 @@ function runLocationModeDriver () {
       appForeground: _appForeground,
       recentMotion: motionIsRecent(),
       locationStarted: _locationUpdateSeen,
-      sinceBootMs: Date.now() - _bootTs,
+      sinceBootMs: Date.now() - _wakeTs,
     },
     ADAPTIVE_LOCATION_MODE_ENABLED,
   )
@@ -885,6 +905,7 @@ function runLocationModeDriver () {
     // fixes only flow in 'tracking', so a trip that never escalates never arms.
     traceTrip('mode', { to: nextMode, phase: _tripState.phase, fg: _appForeground, motion: motionIsRecent() }, true)
   }
+  armModeCheck()
 }
 
 // While a trip is open, close it on a timer once it has gone a full cooldown
@@ -977,6 +998,20 @@ const handlers = {
     return { state, appForeground: _appForeground }
   },
 
+  // A location event woke the sleeping app (proposal 2026-12-22). It says the
+  // phone moved, as a fresh start after an event does, so it gets the same 90 s
+  // of GPS.
+  'app:woken': async () => {
+    _wakeTs = Date.now()
+    traceTrip('woken', { phase: _tripState.phase, mode: _lastAdaptiveMode }, true)
+    if (_lastAdaptiveMode !== 'tracking') {
+      _lastAdaptiveMode = 'tracking'
+      send({ event: 'location:mode:set', data: { mode: 'tracking' } })
+    }
+    armModeCheck()
+    return { ok: true }
+  },
+
   // CoreMotion activity transition from the iOS native module (proposal
   // 2026-05-21). A stationary->moving change escalates the adaptive
   // location mode to "tracking" without waiting on the trip detector,
@@ -985,8 +1020,10 @@ const handlers = {
   'motion:changed': async ({ moving } = {}) => {
     const isMoving = moving === true
     if (_motionGraceTimer) { clearTimeout(_motionGraceTimer); _motionGraceTimer = null }
+    traceTrip('motion', { moving: isMoving }, true)
     if (isMoving) {
       _motionMoving = true
+      _movedAt = Date.now()
     } else {
       _motionMoving = false
       _motionRecentUntil = Date.now() + MOTION_GRACE_MS
@@ -2580,6 +2617,7 @@ const handlers = {
     // Continuous delivery is confirmed up: the driver may now step the
     // native side down to "idle" when escalations go quiet.
     _locationUpdateSeen = true
+    _movedAt = Date.now()
     // Track position for proximity-ranking the OS region set, and re-rank
     // when we've moved far enough that the nearest-N places may have changed
     // (proposal 2026-05-30 fix 2). The first fix always re-ranks (the boot
@@ -8789,6 +8827,11 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
       sharingAnyEnabled: anyCircleEnabled(),
     },
   })
+}
+
+// iPhones: go to sleep with the app, so iOS does not end it.
+if (typeof Bare !== 'undefined' && Bare.platform === 'ios') {
+  require('./iosSleep').sleepWithApp(Bare, () => _swarm, { log: (step) => traceTrip('sleep', { step }, true) })
 }
 
 let buffer = ''
