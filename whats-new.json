@@ -1,5 +1,29 @@
 [
   {
+    "version": "1.1.15",
+    "sections": [
+      {
+        "title": "New features",
+        "items": [
+          "After an update, PearCircle now shows you what's new. You can read it again any time under About."
+        ]
+      },
+      {
+        "title": "Improvements",
+        "items": [
+          "On iPhone, PearCircle now rests while you are parked and wakes up by itself when you start moving."
+        ]
+      },
+      {
+        "title": "Bug fixes",
+        "items": [
+          "iPhones no longer miss long stretches of a drive while you're not using PearCircle. The start of a drive can still be missing if the phone notices late that you're moving.",
+          "On a new iPhone install, PearCircle now asks for your location right away. Before, the question could fail to appear."
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.1.14",
     "sections": [
       {
@@ -174,36 +198,6 @@
           "When you stop using a seeder, it keeps your backup for 7 days in case another member still uses it.",
           "The relay switch in Settings sometimes didn't appear after the app started. It now always shows.",
           "Desktop seeder downloads are back on the latest release, and the seeder's update check no longer offers an older version"
-        ]
-      }
-    ]
-  },
-  {
-    "version": "1.1.5",
-    "sections": [
-      {
-        "title": "New features",
-        "items": [
-          "**Back up your account.** Save your name, account and circles to one password-protected file. If you lose your phone or reinstall the app, restore it and everything comes back, including your place in each circle.",
-          "**Automatic backup.** Pick a folder once and PearCircle keeps your backup up to date there. Choose a folder that syncs to another device or the cloud and your circles are safe even if your phone is lost.",
-          "**Restore from the welcome screen.** Starting fresh on a new phone? Tap \"Restore from a backup\" and pick up where you left off.",
-          "**Co-owners.** A circle's owner can make other members co-owners. Co-owners can rename, recreate or delete the circle and remove members, so the circle keeps running even if the owner loses their phone.",
-          "**Hide old entries.** If someone reinstalled the app and now shows up twice, any member can hide the old entry once it hasn't been seen for 30 days. If that person turns out to still be around, they reappear on their own.",
-          "**Any member can export a circle.** Save a circle's name and Places to a file, optionally with a password, and import it later to start a fresh copy that you own."
-        ]
-      },
-      {
-        "title": "Improvements",
-        "items": [
-          "**Simpler Settings.** Settings is now seven sections instead of nine. Pausing your location and sharing trips are together under Sharing, all your alerts are under Notifications, and saving circles to a file has moved to Backup.",
-          "**Backup reminder.** If you haven't backed up in a while, a gentle reminder shows on the map.",
-          "**Tidier pop-ups.** Pop-up titles are now centered."
-        ]
-      },
-      {
-        "title": "Bug fixes",
-        "items": [
-          "Removing someone from a circle now sticks. Before, it could quietly undo itself if they had the app open."
         ]
       }
     ]
