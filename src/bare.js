@@ -865,6 +865,20 @@ function motionIsRecent () {
 // location:update, app:state, and motion:changed handlers and from the
 // motion grace timer. The shell ignores the event on non-iOS platforms,
 // so it is safe to run unconditionally.
+// The start of the 90 s in which "idle" is held back: the boot, or the last time
+// iOS woke this sleeping app for a location event (app:woken).
+let _wakeTs = _bootTs
+
+// iPhones: once those 90 s are over, step GPS down if nothing needs it. Nothing
+// else runs the driver on a parked phone. It used to go unnoticed because iOS
+// ended the app.
+let _bootGraceTimer = null
+function armBootGraceTimer () {
+  if (Bare.platform !== 'ios') return
+  clearTimeout(_bootGraceTimer)
+  _bootGraceTimer = setTimeout(runLocationModeDriver, MODE_BOOT_GRACE_MS + 1000)
+}
+
 function runLocationModeDriver () {
   armTripSettleTimer()
   const nextMode = nextEmittedMode(
@@ -874,7 +888,7 @@ function runLocationModeDriver () {
       appForeground: _appForeground,
       recentMotion: motionIsRecent(),
       locationStarted: _locationUpdateSeen,
-      sinceBootMs: Date.now() - _bootTs,
+      sinceBootMs: Date.now() - _wakeTs,
     },
     ADAPTIVE_LOCATION_MODE_ENABLED,
   )
@@ -975,6 +989,20 @@ const handlers = {
     if (_appForeground) retryPendingSupersedes('foreground').catch(() => {})
     runLocationModeDriver()
     return { state, appForeground: _appForeground }
+  },
+
+  // A location event woke the sleeping app (proposal 2026-12-22). It says the
+  // phone moved, as a fresh start after an event does, so it gets the same 90 s
+  // of GPS.
+  'app:woken': async () => {
+    _wakeTs = Date.now()
+    traceTrip('woken', { phase: _tripState.phase, mode: _lastAdaptiveMode }, true)
+    if (_lastAdaptiveMode !== 'tracking') {
+      _lastAdaptiveMode = 'tracking'
+      send({ event: 'location:mode:set', data: { mode: 'tracking' } })
+    }
+    armBootGraceTimer()
+    return { ok: true }
   },
 
   // CoreMotion activity transition from the iOS native module (proposal
@@ -8770,6 +8798,7 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   // also fire scheduled pushes via the debouncer, so this final call
   // is mostly a "ensure-at-least-once" guarantee.
   schedulePushRegionsToShell()
+  armBootGraceTimer()
   // Phase-4 device verification side-channel: ship the buffered
   // cold-start trace to the shell so it can write it to
   // FileSystem.documentDirectory/coldstart.log. On a real iPhone the
@@ -8789,6 +8818,11 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
       sharingAnyEnabled: anyCircleEnabled(),
     },
   })
+}
+
+// iPhones: go to sleep with the app, so iOS does not end it.
+if (typeof Bare !== 'undefined' && Bare.platform === 'ios') {
+  require('./iosSleep').sleepWithApp(Bare, () => _swarm, { log: (step) => traceTrip('sleep', { step }, true) })
 }
 
 let buffer = ''

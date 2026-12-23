@@ -14,6 +14,7 @@ import * as Clipboard from 'expo-clipboard'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import { makeStartLock, autostartGateValue } from '@/src/lib/backendBootstrap'
+import { workletSleep } from '@/src/lib/workletSleep'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 const { PearCircleLocation, WebViewRecovery, PearCircleFiles } = NativeModules
@@ -556,6 +557,29 @@ function emitEvent(event: string, data: any) {
   )
 }
 
+// iPhones: the worklet sleeps in the background unless GPS is following a drive
+// (src/lib/workletSleep.js). "tracking" is the native module's own first mode.
+let _locationMode = 'tracking'
+let _locationFlowing = false // a fix has arrived since updates were started
+
+function checkWorkletSleep() {
+  if (Platform.OS !== 'ios' || !_worklet) return
+  const next = workletSleep({
+    appState: AppState.currentState,
+    suspended: _worklet.suspended,
+    tracking: _locationMode === 'tracking' && _locationFlowing,
+  })
+  if (next) _worklet[next]()
+}
+
+// iOS woke the app for a location event: wake the worklet before handing it over.
+function wakeWorklet() {
+  if (Platform.OS !== 'ios' || !_workletReady || AppState.currentState !== 'background' || !_worklet?.suspended) return
+  _worklet.resume()
+  sendToWorklet({ method: 'app:woken' })
+  drainNativeFixBuffer().catch(() => {})
+}
+
 function ensureLocationListener() {
   if (_locationListenerSet) return
   if (!PearCircleLocation) return
@@ -565,6 +589,8 @@ function ensureLocationListener() {
   // continue to reach the worklet while the app is in the background or
   // its task has been swiped from recents.
   emitter.addListener('PearCircleLocation:update', (data: any) => {
+    _locationFlowing = true
+    wakeWorklet()
     sendToWorklet({ method: 'location:update', args: data })
   })
   // Default-network change (wifi <-> cell, vpn on/off, etc). Native
@@ -580,11 +606,13 @@ function ensureLocationListener() {
   // hasn't started yet (cold-start case), buffer for replay once
   // startWorklet finishes so the first crossing isn't lost.
   emitter.addListener('PearCircleLocation:region:enter', (data: any) => {
+    wakeWorklet()
     const msg = { method: 'region:enter', args: data }
     if (_workletReady) sendToWorklet(msg)
     else _pendingRegionEvents.push(msg)
   })
   emitter.addListener('PearCircleLocation:region:exit', (data: any) => {
+    wakeWorklet()
     const msg = { method: 'region:exit', args: data }
     if (_workletReady) sendToWorklet(msg)
     else _pendingRegionEvents.push(msg)
@@ -595,6 +623,7 @@ function ensureLocationListener() {
   // the trip detector, closing the idle-trap. Android sends the same event
   // from its significant-motion sensor (proposal 2026-09-30).
   emitter.addListener('PearCircleLocation:motion:changed', (data: any) => {
+    if (data?.moving) wakeWorklet()
     sendToWorklet({ method: 'motion:changed', args: data })
   })
   // CoreLocation pausing or resuming continuous delivery on its own (iOS only,
@@ -920,7 +949,11 @@ function registerNativeActionHandlers() {
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') return
     try {
       if (data.anyEnabled) await PearCircleLocation?.startUpdates?.()
-      else await PearCircleLocation?.stopUpdates?.()
+      else {
+        await PearCircleLocation?.stopUpdates?.()
+        _locationFlowing = false
+        checkWorkletSleep()
+      }
     } catch (e: any) {
       console.warn('FGS toggle on sharing:changed failed', e?.message ?? String(e))
     }
@@ -961,6 +994,9 @@ function registerNativeActionHandlers() {
     if (mode !== 'idle' && mode !== 'tracking') return
     try { await PearCircleLocation.setMode(mode) }
     catch (e: any) { console.warn('setMode failed', e?.message ?? String(e)) }
+    // After GPS is really off, or its last fix would wake the worklet again.
+    _locationMode = mode
+    checkWorkletSleep()
   })
 }
 
@@ -1088,6 +1124,7 @@ export default function Index() {
     loadUiHtml().then((h) => { shellMark('ui:html-ready'); setHtml(h) }).catch((e) => console.warn('UI bundle load failed', e)).finally(() => _uiHtmlSettled())
 
     const sub = AppState.addEventListener('change', (s) => {
+      checkWorkletSleep() // bare-kit has just asked it to sleep
       if (s === 'active') runAutoBackup().catch(() => {})
       // WebView-freeze recovery (Android/GrapheneOS): stamp when we background,
       // and on resume-after-a-while terminate this app's WebView render process
