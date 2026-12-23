@@ -1231,6 +1231,20 @@ else
   # whenever the Podfile changed since the last archive on the Mac.
   # UTF-8 locale is required: CocoaPods' UnicodeNormalize crashes
   # under SSH's default C locale. Mirrors scripts/ios-dev-install.sh.
+  # npm install first: the bundle is packed here, so the Mac must link the same addon
+  # versions or the app crashes at launch. bare-link before 3.3.2 labels every addon as
+  # iOS 14.0, which Apple rejects for those built for 15.0 (ITMS-90208, PearCal 1.0.66),
+  # and pod install reuses addons it made earlier, so make them again with the new label.
+  echo "    Running npm install and linking native addons on $MAC_MINI..."
+  ssh "$MAC_MINI" "bash -ls" <<MAC_EOF
+set -e
+cd '${MAC_MINI_REPO_PATH}'
+npm install --no-audit --no-fund --loglevel=error </dev/null
+sed -i '' "s/'12.0' : '14.0'/'12.0' : '15.0'/" node_modules/bare-link/lib/platform/apple/create-framework.js
+cd node_modules/react-native-bare-kit/ios
+rm -rf addons
+node link.mjs >/dev/null </dev/null
+MAC_EOF
   echo "    Running pod install on $MAC_MINI..."
   ssh "$MAC_MINI" "bash -lc 'cd ${MAC_MINI_REPO_PATH}/ios && LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pod install'" \
     | sed -e '/^Analyzing dependencies/d' -e '/^Downloading dependencies/d' -e '/^Generating Pods project/d' -e '/^Integrating client project/d' -e '/^Sending stats/d' -e '/^Pod installation complete/d'
