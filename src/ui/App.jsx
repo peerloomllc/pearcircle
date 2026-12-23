@@ -1064,6 +1064,7 @@ function WhatsNewModal ({ sections, all = false, onClose }) {
     }}>
       <div role='dialog' aria-label="What's new in PearCircle" style={{
         width: '100%', maxWidth: 360, maxHeight: '80vh',
+        fontFamily: typography.fontFamily,
         background: colors.surface.card, borderRadius: radius.lg, padding: spacing.lg,
         display: 'flex', flexDirection: 'column', boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
       }}>
