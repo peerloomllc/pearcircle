@@ -1778,7 +1778,8 @@ export default function Index() {
       // vocabulary (proposal-aligned UI handles both).
       try {
         const status = await PearCircleLocation?.getAuthorizationStatus?.()
-        respond(msg.id, { status: typeof status === 'string' ? status : 'unknown' })
+        // prime: the location question is waiting for the page (permission:prime).
+        respond(msg.id, { status: typeof status === 'string' ? status : 'unknown', prime: _pendingLocationStart })
       } catch (err: any) {
         respond(msg.id, { status: 'unknown', error: err?.message ?? String(err) })
       }

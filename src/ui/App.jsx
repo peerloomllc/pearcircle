@@ -640,6 +640,9 @@ export function App () {
     // only appeared after the first background/foreground cycle.
     pear.call('shell:permission:status').then((r) => {
       if (r && typeof r.status === 'string') setPermissionStatus(r.status)
+      // permission:prime is dropped the same way when the worklet starts first,
+      // and iOS then never asked for location at all.
+      if (r?.prime) setPrimingVisible(true)
     }).catch(() => {})
     // Same cold-boot pull for the network-location provider, so the banner
     // can appear on a fresh launch with network location already off (the
