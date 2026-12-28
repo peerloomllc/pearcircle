@@ -8,15 +8,15 @@
 // listener hands the link to the running page instead, as it always has.
 // expo-router 6 skips navigation when redirectSystemPath returns a falsy value.
 //
-// A COLD link keeps its route when it is one of the two join routes, so cold
-// invites work exactly as before (the shell reads the launch URL itself with
-// Linking.getInitialURL). Any other cold link goes to '/', so it never lands
-// on the "Go home" +not-found page.
+// A COLD link keeps its route when it is one of the two join routes. Any other
+// cold link goes to '/', so it never lands on the "Go home" +not-found page.
+// That includes pear://pearcircle/join: expo-router reads it as the path
+// pearcircle/join, which has no route. The invite is not lost, the shell reads
+// the launch URL itself with Linking.getInitialURL.
 
-// pear://pearcircle/join, https://peerloomllc.com/circle/join or a bare
-// /join or /circle/join path, with an optional trailing slash, then the end,
-// a query or a fragment.
-const KNOWN_ROUTE = /^(?:pear:\/\/pearcircle|https:\/\/peerloomllc\.com)?\/(?:circle\/)?join\/?(?:[?#]|$)/
+// https://peerloomllc.com/circle/join or a bare /join or /circle/join path,
+// with an optional trailing slash, then the end, a query or a fragment.
+const KNOWN_ROUTE = /^(?:https:\/\/peerloomllc\.com)?\/(?:circle\/)?join\/?(?:[?#]|$)/
 
 function routeForSystemLink (path, initial) {
   if (!initial) return null
