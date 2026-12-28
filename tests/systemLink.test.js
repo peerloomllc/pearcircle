@@ -21,12 +21,12 @@ test('a warm link does not navigate', () => {
 test('a cold invite link keeps its route', () => {
   expect(routeForSystemLink(HTTPS_INVITE, true)).toBe(HTTPS_INVITE)
   expect(routeForSystemLink(HTTPS_SLASH, true)).toBe(HTTPS_SLASH)
-  expect(routeForSystemLink(PEAR_INVITE, true)).toBe(PEAR_INVITE)
   expect(routeForSystemLink('/join?circle=abc', true)).toBe('/join?circle=abc')
   expect(routeForSystemLink('/circle/join', true)).toBe('/circle/join')
 })
 
 test('a cold link with no route goes home instead of the not-found page', () => {
+  expect(routeForSystemLink(PEAR_INVITE, true)).toBe('/')
   expect(routeForSystemLink('pear://pearcircle/joined', true)).toBe('/')
   expect(routeForSystemLink('pear://pearcircle/seed?circle=abc', true)).toBe('/')
   expect(routeForSystemLink('https://peerloomllc.com/circle/joinx', true)).toBe('/')
