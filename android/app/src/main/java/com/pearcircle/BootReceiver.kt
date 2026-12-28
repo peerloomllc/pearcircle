@@ -38,6 +38,10 @@ class BootReceiver : BroadcastReceiver() {
             action != Intent.ACTION_MY_PACKAGE_REPLACED) {
             return
         }
+        // Before the gates: this only records that the phone let us start.
+        if (action == Intent.ACTION_BOOT_COMPLETED) {
+            PearCircleLocationModule.recordBootSeen(context)
+        }
 
         if (!PearCircleLocationModule.isAutostartEnabled(context)) {
             Log.i(TAG, "autostart gate off; not resuming after $action")

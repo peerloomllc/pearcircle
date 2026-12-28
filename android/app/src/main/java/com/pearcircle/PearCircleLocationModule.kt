@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -80,6 +81,7 @@ class PearCircleLocationModule(private val ctx: ReactApplicationContext)
     fun setAutostartEnabled(enabled: Boolean, promise: Promise) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_AUTOSTART, enabled).apply()
+        ensureBootBaseline(ctx)
         promise.resolve(true)
     }
 
@@ -114,6 +116,7 @@ class PearCircleLocationModule(private val ctx: ReactApplicationContext)
         map.putBoolean("locationGranted", fine || coarse)
         map.putString("locationStatus", locationStatus)
         map.putBoolean("batteryExempt", batteryExempt)
+        map.putBoolean("missedLastBoot", missedLastBoot(ctx))
         promise.resolve(map)
     }
 
@@ -800,6 +803,38 @@ class PearCircleLocationModule(private val ctx: ReactApplicationContext)
         fun isAutostartEnabled(ctx: Context): Boolean =
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getBoolean(KEY_AUTOSTART, false)
+
+        // Some phones (seen on a TCL) never deliver BOOT_COMPLETED to us and
+        // have no setting for it. BootReceiver records the system's boot count,
+        // so a count that moved on without it means the last restart was missed.
+        private const val KEY_BOOT_SEEN = "boot_seen"
+        private const val BOOT_GRACE_MS = 2 * 60_000L
+
+        private fun bootCount(ctx: Context): Int =
+            Settings.Global.getInt(ctx.contentResolver, Settings.Global.BOOT_COUNT, 0)
+
+        @JvmStatic
+        fun recordBootSeen(ctx: Context) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putInt(KEY_BOOT_SEEN, bootCount(ctx)).apply()
+        }
+
+        // Restarts from before this version (or the install) do not count.
+        private fun ensureBootBaseline(ctx: Context) {
+            if (!ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains(KEY_BOOT_SEEN)) {
+                recordBootSeen(ctx)
+            }
+        }
+
+        // The broadcast can arrive a little after the app is first opened, so
+        // nothing counts as missed in the first two minutes.
+        private fun missedLastBoot(ctx: Context): Boolean {
+            if (SystemClock.elapsedRealtime() < BOOT_GRACE_MS) return false
+            val current = bootCount(ctx)
+            val seen = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getInt(KEY_BOOT_SEEN, current)
+            return seen < current
+        }
 
         // True only when Google Play Services is present and usable, so
         // FusedLocationProvider will actually deliver fixes. The detection

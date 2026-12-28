@@ -6262,7 +6262,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
       <div ref={stayingSyncRef} />
       {!IS_IOS && (
         <Collapsible title='Staying in sync' icon={ArrowsClockwise} open={openSection === 'stayingSync'} onToggle={() => toggleSection('stayingSync')} maxHeight='3400px'>
-          <AutostartStatus />
+          <AutostartStatus active={active && openSection === 'stayingSync'} />
           {battery.supported && (
             <div style={{ marginTop: spacing.lg }}>
               <p style={{ ...subLabel, marginTop: 0 }}>Battery optimization</p>
@@ -6943,33 +6943,40 @@ function SyncReminderSection () {
 // sibling block in the same section, so it's intentionally not repeated here
 // (and it gates staying-alive, not arming). Returns null on iOS (no boot-resume
 // path), hiding the whole sub-block there.
-function AutostartStatus () {
+function AutostartStatus ({ active }) {
   const [status, setStatus] = useState(null)
   const mountedRef = useRef(true)
+  const refreshRef = useRef(null)
   useEffect(() => {
     mountedRef.current = true
     const refresh = () => pear.call('shell:autostart:get')
       .then((r) => { if (mountedRef.current) setStatus(r || { supported: false }) })
       .catch(() => { if (mountedRef.current) setStatus({ supported: false }) })
     refresh()
+    refreshRef.current = refresh
     // Re-read on foreground so returning from system Settings (permission
     // change) refreshes the readout without a manual action.
     pear.on('app:state', ({ state }) => { if (state === 'active') refresh() })
     return () => { mountedRef.current = false }
   }, [])
+  // Settings mounts with the app, so read again when the section is opened.
+  useEffect(() => { if (active) refreshRef.current?.() }, [active])
   // Stay hidden until we know it's supported: on iOS this resolves to
   // supported:false and the sub-block never appears (no flash).
   if (!status || status.supported === false) return null
 
-  const { gateEnabled, locationGranted, locationStatus } = status
-  const armed = gateEnabled && locationStatus === 'always'
+  const { gateEnabled, locationGranted, locationStatus, missedLastBoot } = status
+  const ready = gateEnabled && locationStatus === 'always'
+  const armed = ready && !missedLastBoot
   const headline = armed
     ? 'Armed. PearCircle will reopen itself after a phone restart.'
-    : !gateEnabled
-        ? 'Not armed yet. Turn on location sharing for at least one circle and it arms automatically.'
-        : !locationGranted
-            ? 'Not armed. Location permission is off.'
-            : 'Not armed. Set location to "Allow all the time".'
+    : ready
+        ? 'Your phone stopped PearCircle from starting after the last restart. Open PearCircle after each restart to keep sharing.'
+        : !gateEnabled
+            ? 'Not armed yet. Turn on location sharing for at least one circle and it arms automatically.'
+            : !locationGranted
+                ? 'Not armed. Location permission is off.'
+                : 'Not armed. Set location to "Allow all the time".'
 
   const factorRow = (ok, warn, label, hint) => (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: spacing.sm, marginTop: spacing.sm }}>
