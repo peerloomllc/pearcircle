@@ -989,7 +989,7 @@ export function App () {
       )}
       {/* Spotlight tour over the live map UI. Runs once after onboarding;
           the "Reset onboarding" entry in About re-arms both flags. */}
-      {onboardingLoaded && onboardingComplete && tourPending && !sheet && (
+      {onboardingLoaded && onboardingComplete && tourPending && !sheet && !primingVisible && (
         <Tour
           steps={TOUR_STEPS}
           onStep={setTourAnchor}
