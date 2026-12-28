@@ -6528,6 +6528,7 @@ async function restoreSkippedRows (circleId, base) {
   if (ops.length && !(await safeAppend(base, ops, 'skippedRows'))) return
   await _localDb.put(doneKey, { at: Date.now() })
   mark('skippedRows:checked', { circleId: circleId.slice(0, 8), added: ops.length, ms: Date.now() - startedAt })
+  reshipTrace()
 }
 
 // Read peers' announced core keys from the view, open their cores (cached), and
