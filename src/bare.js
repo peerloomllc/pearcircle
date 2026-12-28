@@ -37,6 +37,7 @@ const { setupSeederPairChannel } = require('./seederPair')
 const { setupLiveChannel, LIVE_PROTOCOL } = require('./liveLocation')
 const { mergeLiveLastSeen } = require('./lib/liveLastSeen')
 const { openSelfCore, openPeerCore, appendFix, readTip, readTipDetailed, readTipUnencrypted } = require('./memberLastKnown')
+const { findSkippedRows } = require('./skippedRows')
 const Protomux = require('protomux')
 const { signValue, verifyValue, verifyValueWithSigner } = require('./lib/sign')
 const { shouldAcceptSeederRow, buildSeederRevoke, buildSeederAdmission, buildSeederGone, sanitizeSeederNickname } = require('./lib/seederApply')
@@ -6513,6 +6514,22 @@ async function announceLastKnownCore (circleId) {
   }
 }
 
+// Once per circle, add back the rows an older version of the app skipped
+// (proposal 2026-12-28-skipped-rows). Tried once per launch until it works.
+const _skippedRowsTried = new Set()
+async function restoreSkippedRows (circleId, base) {
+  if (_skippedRowsTried.has(circleId) || !base.writable || _degradedCircles.has(circleId)) return
+  _skippedRowsTried.add(circleId)
+  const doneKey = 'skippedRows:checked:' + circleId
+  if (await _localDb.get(doneKey)) return
+  const startedAt = Date.now()
+  await base.update()
+  const ops = await findSkippedRows(base)
+  if (ops.length && !(await safeAppend(base, ops, 'skippedRows'))) return
+  await _localDb.put(doneKey, { at: Date.now() })
+  mark('skippedRows:checked', { circleId: circleId.slice(0, 8), added: ops.length, ms: Date.now() - startedAt })
+}
+
 // Read peers' announced core keys from the view, open their cores (cached), and
 // pull each tip into _lastKnownCache. Non-blocking with respect to snapshot: a
 // not-yet-downloaded tip triggers a background fetch and lands on a later poll.
@@ -8682,6 +8699,7 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
       autoAppendSelfLastSeen(circleId).catch(() => {})
       // Publish our last-known core key once (idempotent, proposal 2026-06-04 2a).
       announceLastKnownCore(circleId).catch(() => {})
+      restoreSkippedRows(circleId, base).catch((e) => console.warn('[bare] skipped rows check failed', e?.message))
       // Append any crossing that was detected while the writer wasn't ready
       // (native region wake before the autobase finished opening/rebuilding).
       // No-op unless something is queued for this circle (proposal 2026-07-01).

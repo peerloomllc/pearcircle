@@ -1,6 +1,6 @@
 # Bring back rows an older version skipped
 
-**Status**: Proposed 2026-12-28.
+**Status**: Approved 2026-12-28 by Tim, with the open question resolved as recommended.
 
 **Goal**: A phone that updated late gets the rows its old version did not know, so it shows the same circle as everyone else.
 
@@ -28,9 +28,9 @@ Measured on 2026-12-28 with the apply code of 1.0.4, 1.1.5 and 1.1.15 on two rea
 
 **`src/skippedRows.js`**, called from the membership sweep in `src/bare.js`:
 
-- Runs once per circle and per `rebuildGen`, when the circle is writable and not marked for repair. A flag in `localDb` marks it done. If it fails, the next sweep tries again.
-- Reads every writer's entries that are already stored on the phone (`wait: false`, no download) and keeps the newest row per key for `removed:`, `lastknownCore:`, `supersede:`, `hidden:`, `pseeder:`, `watcher:` and `watcherRemoved:`.
-- Appends the rows whose key is missing from the view, unchanged, through `safeAppend` as one write. `apply` checks each signature as it does today, so the repair cannot add anything its author did not sign.
+- Runs once per circle, when the circle is writable and not marked for repair. A flag in `localDb` marks it done. If it fails, the next launch tries again.
+- Reads every writer's entries that are already stored on the phone (`wait: false`, no download) and collects the signed rows for `removed:`, `lastknownCore:`, `supersede:`, `hidden:`, `pseeder:`, `watcher:` and `watcherRemoved:`.
+- Appends the rows whose key is missing from the view, unchanged, through `safeAppend` as one write, oldest first. `apply` checks each signature as it does today, so the repair cannot add anything its author did not sign.
 - `lastknownCore:` has no time in it. If a member announced two different cores, the repair skips that member.
 
 **From now on**: no new kinds of rows without a check that everyone's build knows them, as `coowner:` does. This goes in `DECISIONS.md` and `CLAUDE.md`.
