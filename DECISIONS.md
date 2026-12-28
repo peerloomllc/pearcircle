@@ -2,6 +2,13 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-28 - Rows an older version skipped are added again; new kinds of rows wait for everyone
+Tier: T2. Proposal `proposals/2026-12-28-skipped-rows.md`, approved by Tim (PR #314).
+Context: Autobase applies each entry once, so a phone whose version did not know a kind of row (`removed:`, `lastknownCore:`, `supersede:`, `hidden:`, `pseeder:`, `watcher:`, `watcherRemoved:`) never got it, not even after updating.
+Choice: once per circle, a phone reads the entries it already applied and appends the missing signed rows again, unchanged (`src/skippedRows.js`). From now on a new kind of row is only written once every member's version knows it, as `coowner:` does with `OWNER_V2_CAP`.
+Alternatives considered: the Repair action - the phone must be let in again as a writer and download everything. Other members sending the rows again - they cannot tell what is missing.
+Consequences: a person removed while on an old version is told so after updating. Not restored: unsigned removals from before 1.1.5, and a last-known core when a member announced two.
+
 ## 2026-12-22 - iPhones sleep when parked and keep GPS running during a drive
 Tier: T2
 Context: iOS ended PearCircle about 35 s after it was left, also during a drive. Proposal `proposals/2026-12-22-iphone-sleep.md`. Measuring it on the iPhone SE with a simulated drive showed a second cause of missing trips: with a distance filter set, iOS 16.4 and later suspends an app that runs `startUpdatingLocation` next to significant-change monitoring, so GPS points came in short bursts even while the app was alive.

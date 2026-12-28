@@ -99,6 +99,8 @@ JSON-over-newline, dispatched by `method`, identical to PearCal/PearGuard:
 | `trips:{pubkey}:{ts}` | `{ start, end, polyline, distance }` (local Hyperbee, always written) |
 | `trip:{pubkey}:{startTsPadded}` | per-circle autobase, signed; replicated only to circles where local `trips:sharing:{circleId}.enabled === true`. Proposal 2026-05-10. Soft-delete via `deleted: true` + `deletedAt`; no-resurrection rule. |
 
+A new kind of circle row is only written once every member's version knows it (as `coowner:` with `OWNER_V2_CAP`). Older versions skip it, and never get it after updating (`DECISIONS.md`, 2026-12-28).
+
 ### Invite Link Protocol (provisional)
 
 Format: `https://peerloomllc.com/circle/join?circle={base64(circleId)}&name={name}&key={circleKey}&inviter={publicKey}`
