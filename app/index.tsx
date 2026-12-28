@@ -1046,7 +1046,8 @@ function buildHtml(jsBundle: string) {
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <style>
       html, body, #root { height: 100%; margin: 0; padding: 0; background: #111; }
-      body { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+      body { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif; }
+      button, input, textarea, select { font-family: inherit; }
     </style>
     <script>window.__pearPlatform = ${platform}; window.__pearDebug = ${debug};</script>
   </head>
