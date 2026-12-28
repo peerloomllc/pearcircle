@@ -1614,6 +1614,7 @@ export default function Index() {
           locationGranted: !!s?.locationGranted,
           locationStatus: s?.locationStatus ?? 'denied',
           batteryExempt: !!s?.batteryExempt,
+          missedLastBoot: !!s?.missedLastBoot,
         })
       } catch (err: any) {
         respond(msg.id, { supported: false, error: err?.message ?? String(err) })
