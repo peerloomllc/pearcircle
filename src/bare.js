@@ -2600,7 +2600,7 @@ const handlers = {
     // as visible even if the muting peer's app died before resume.
     await writePresenceToCircle(circleId, enabled ? 'visible' : 'muted', effectiveExpiresAt)
     const anyEnabled = anyCircleEnabled()
-    send({ event: 'sharing:changed', data: { circleId, enabled, expiresAt: effectiveExpiresAt, anyEnabled } })
+    send({ event: 'sharing:changed', data: { circleId, enabled, expiresAt: effectiveExpiresAt, anyEnabled, pauseEnds: anyPauseEnds() } })
     return { ok: true, circleId, enabled, expiresAt: effectiveExpiresAt, anyEnabled }
   },
 
@@ -3300,6 +3300,14 @@ async function drainTripFixes (fixes) {
       (cursor == null || f.ts > cursor))
     .sort((a, b) => a.ts - b.ts)
   if (fresh.length === 0) return { drained: 0, trips: 0, cursor }
+  // Every circle is paused: drop them, as location:update does. The cursor moves
+  // past them, so they do not become a trip after the pause either.
+  if (!anyCircleEnabled()) {
+    const dropped = fresh[fresh.length - 1].ts
+    await setTripDrainCursor(dropped)
+    traceTrip('drain-paused', { fixes: fresh.length }, true)
+    return { drained: 0, trips: 0, cursor: dropped }
+  }
   const { state, completed } = replayTrip(_tripState, fresh, tripOpts())
   _tripState = state
   for (const c of completed) await finalizeCompletedTrip(c)
@@ -3525,6 +3533,11 @@ function anyCircleEnabled () {
   return false
 }
 
+// Whether a paused circle resumes by itself at a set time.
+function anyPauseEnds () {
+  return [..._circleBases.keys()].some((cid) => !!getCircleSharing(cid).expiresAt)
+}
+
 async function persistCircleSharing (circleId, enabled, expiresAt) {
   if (enabled) {
     // Resume: drop the explicit row so default-on (absent) wins. Keeps
@@ -3574,7 +3587,7 @@ async function autoResumeCircleSharing (circleId) {
   await writePresenceToCircle(circleId, 'visible', null)
   send({
     event: 'sharing:changed',
-    data: { circleId, enabled: true, expiresAt: null, auto: true, anyEnabled: anyCircleEnabled() },
+    data: { circleId, enabled: true, expiresAt: null, auto: true, anyEnabled: anyCircleEnabled(), pauseEnds: anyPauseEnds() },
   })
 }
 
@@ -8844,6 +8857,7 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
       // location service on cold start; if every circle is muted, skip
       // the FGS until the user resumes sharing.
       sharingAnyEnabled: anyCircleEnabled(),
+      pauseEnds: anyPauseEnds(),
     },
   })
 }

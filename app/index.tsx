@@ -561,6 +561,7 @@ function emitEvent(event: string, data: any) {
 // (src/lib/workletSleep.js). "tracking" is the native module's own first mode.
 let _locationMode = 'tracking'
 let _locationFlowing = false // a fix has arrived since updates were started
+let _allPaused = false // every circle is paused
 
 function checkWorkletSleep() {
   if (Platform.OS !== 'ios' || !_worklet) return
@@ -589,9 +590,10 @@ function ensureLocationListener() {
   // continue to reach the worklet while the app is in the background or
   // its task has been swiped from recents.
   emitter.addListener('PearCircleLocation:update', (data: any) => {
-    _locationFlowing = true
+    _locationFlowing = !_allPaused
     wakeWorklet()
     sendToWorklet({ method: 'location:update', args: data })
+    if (_allPaused) checkWorkletSleep() // awake long enough to end a pause that is over
   })
   // Default-network change (wifi <-> cell, vpn on/off, etc). Native
   // module debounces the burst Android emits during a transition and
@@ -867,6 +869,14 @@ async function startWorklet() {
   }
 }
 
+// Every circle is paused. If one of the pauses has an end time, iOS keeps waking
+// the app now and then, so it can end on time.
+function stopLocation(data: any): Promise<any> {
+  _allPaused = true
+  if (Platform.OS === 'ios' && data?.pauseEnds) return PearCircleLocation.stopUpdatesKeepWaking()
+  return Promise.resolve(PearCircleLocation?.stopUpdates?.())
+}
+
 // The one-time FGS / location-permission bring-up, fired off the worklet's
 // `ready` event. Factored to module scope (was the Index component's
 // onReadyOnce) so the headless boot/update path runs it too. iOS keeps the
@@ -880,7 +890,11 @@ async function onBackendReady(data: any) {
     const gate = autostartGateValue(data, 'sharingAnyEnabled')
     if (gate.write) PearCircleLocation?.setAutostartEnabled?.(gate.value).catch(() => {})
   }
-  if (data?.sharingAnyEnabled === false) return
+  if (data?.sharingAnyEnabled === false) {
+    // What iOS wakes us for outlives the app, so stop it again on every launch.
+    if (Platform.OS === 'ios') await stopLocation(data).catch(() => {})
+    return
+  }
   if (Platform.OS === 'ios') {
     try {
       const status: string = await PearCircleLocation.getAuthorizationStatus?.()
@@ -947,10 +961,11 @@ function registerNativeActionHandlers() {
     }
     if (typeof data?.anyEnabled !== 'boolean') return
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') return
+    if (data.anyEnabled) _allPaused = false
     try {
       if (data.anyEnabled) await PearCircleLocation?.startUpdates?.()
       else {
-        await PearCircleLocation?.stopUpdates?.()
+        await stopLocation(data)
         _locationFlowing = false
         checkWorkletSleep()
       }

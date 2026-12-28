@@ -65,6 +65,10 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
   // behavior identical to pre-adaptive until the worklet's first
   // setMode call lands.
   private var currentMode: String = "tracking"
+  // False while every circle is paused. The manager's first authorization
+  // callback, a mode change or a one-shot must not turn location back on then,
+  // and no fix goes into the durable log.
+  private var updatesOn = false
   // Meters between two fixes worth passing on.
   private static let MIN_MOVE: CLLocationDistance = 5
   private var lastEmitted: CLLocation?
@@ -224,6 +228,7 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     reject: @escaping RCTPromiseRejectBlock
   ) {
     DispatchQueue.main.async {
+      self.updatesOn = true
       let mgr = self.ensureManager()
       let status: CLAuthorizationStatus
       if #available(iOS 14.0, *) {
@@ -263,22 +268,41 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     _ resolve: @escaping RCTPromiseResolveBlock,
     reject: @escaping RCTPromiseRejectBlock
   ) {
+    stop(keepWaking: false, resolve)
+  }
+
+  // For a pause with an end time: SLC stays on, so iOS still wakes the app and
+  // the worklet can end the pause on time. The worklet drops the fixes.
+  @objc func stopUpdatesKeepWaking(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    stop(keepWaking: true, resolve)
+  }
+
+  private func stop(keepWaking: Bool, _ resolve: @escaping RCTPromiseResolveBlock) {
     DispatchQueue.main.async {
+      self.updatesOn = false
+      // SLC, visits and regions outlive the process, so an app launched while
+      // paused needs a manager to stop them.
+      let mgr = self.ensureManager()
       // Stop BOTH continuous and SLC. The FGS-lifecycle caller (mute
       // every circle) wants the radio fully idle; leaving SLC on would
       // still wake the worklet for nothing. CoreMotion activity
       // monitoring stops too -- with sharing off there is no escalation
       // for it to drive.
-      self.manager?.stopUpdatingLocation()
-      self.manager?.stopMonitoringSignificantLocationChanges()
-      self.manager?.stopMonitoringVisits()
+      mgr.stopUpdatingLocation()
+      if keepWaking {
+        mgr.startMonitoringSignificantLocationChanges()
+      } else {
+        mgr.stopMonitoringSignificantLocationChanges()
+      }
+      mgr.stopMonitoringVisits()
       // Drop the self-region too; with sharing off there is no reason to
       // wake on movement.
-      if let mgr = self.manager {
-        for region in mgr.monitoredRegions
-            where region.identifier == PearCircleLocationModule.SELF_REGION_ID {
-          mgr.stopMonitoring(for: region)
-        }
+      for region in mgr.monitoredRegions
+          where region.identifier == PearCircleLocationModule.SELF_REGION_ID {
+        mgr.stopMonitoring(for: region)
       }
       self.pendingSelfRecenter = false
       self.stopActivityUpdates()
@@ -482,7 +506,7 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     // Arm the self-region on the first fix, or re-center it after an
     // exit (Tier 1 B). No churn while the user stays inside the circle;
     // each SELF_REGION_RADIUS of travel costs one exit + re-center.
-    if pendingSelfRecenter || !hasSelfRegion(manager) {
+    if updatesOn && (pendingSelfRecenter || !hasSelfRegion(manager)) {
       pendingSelfRecenter = false
       recenterSelfRegion(manager, at: loc)
     }
@@ -507,7 +531,7 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
       sendEvent(withName: PearCircleLocationModule.UPDATES_PAUSED_EVENT,
                 body: ["paused": true, "mode": currentMode])
     }
-    if currentMode == "tracking" {
+    if updatesOn && currentMode == "tracking" {
       applyModeTuning(manager)
       manager.startUpdatingLocation()
     }
@@ -823,6 +847,11 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
       // startUpdatingLocation would leave the first stretch of a drive on the
       // idle-mode posture, which is the one that gets paused.
       self.applyModeTuning(mgr)
+      if !self.updatesOn {
+        // Paused; startUpdates picks the mode up.
+        resolve(true)
+        return
+      }
       if m == "tracking" {
         mgr.startUpdatingLocation()
       } else {
@@ -851,6 +880,10 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     reject: @escaping RCTPromiseRejectBlock
   ) {
     DispatchQueue.main.async {
+      guard self.updatesOn else {
+        resolve(false)
+        return
+      }
       let mgr = self.ensureManager()
       let status: CLAuthorizationStatus
       if #available(iOS 14.0, *) {
@@ -888,7 +921,7 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     pendingResolve = nil
     switch status {
     case .authorizedAlways, .authorizedWhenInUse:
-      startUpdatesNow(manager)
+      if updatesOn { startUpdatesNow(manager) }
       resolve?(true)
     case .denied, .restricted:
       resolve?(false)
@@ -1065,8 +1098,10 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
     // created (device trace 2026-07-21). The worklet de-duplicates the overlap
     // with the live path via the drain cursor / lastLiveFixTs, so capturing
     // unconditionally here is the only way a drive survives a mid-drive kill.
-    appendFixToLog(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
-                   ts: ts, speed: speed, accuracy: accuracy)
+    if updatesOn {
+      appendFixToLog(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude,
+                     ts: ts, speed: speed, accuracy: accuracy)
+    }
     guard hasListeners else {
       // Cold-start wake before JS attached; hold the newest fix for the
       // startObserving flush rather than dropping it.
