@@ -6935,7 +6935,7 @@ function SyncReminderSection () {
 // "Autostart after restart" status (Android only), a sub-block of the
 // "Staying in sync" Settings section. PearCircle resumes background sharing
 // after a reboot or in-place update via the native BootReceiver, but only when
-// the gate is armed (sharing on in some circle) AND a location grant is held --
+// the gate is armed (sharing on in some circle) AND location is "always" --
 // and only if the app was opened at least once since the update and never
 // force-stopped (an OS "stopped state" rule we can't read from inside the app).
 // This surfaces the readable parts so a user or the owner can see why a phone
@@ -6962,12 +6962,14 @@ function AutostartStatus () {
   if (!status || status.supported === false) return null
 
   const { gateEnabled, locationGranted, locationStatus } = status
-  const armed = gateEnabled && locationGranted
+  const armed = gateEnabled && locationStatus === 'always'
   const headline = armed
     ? 'Armed. PearCircle will reopen itself after a phone restart.'
     : !gateEnabled
         ? 'Not armed yet. Turn on location sharing for at least one circle and it arms automatically.'
-        : 'Not armed. Location permission is off.'
+        : !locationGranted
+            ? 'Not armed. Location permission is off.'
+            : 'Not armed. Set location to "Allow all the time".'
 
   const factorRow = (ok, warn, label, hint) => (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: spacing.sm, marginTop: spacing.sm }}>
