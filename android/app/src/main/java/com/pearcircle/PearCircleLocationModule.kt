@@ -76,11 +76,13 @@ class PearCircleLocationModule(private val ctx: ReactApplicationContext)
     // resume the foreground service without first paying to spin up the
     // JS context. The shell writes it on every sharing:changed and on
     // ready. Defaults false until the worklet has run once. Proposal
-    // 2026-06-09 (autostart on boot).
+    // 2026-06-09 (autostart on boot). resumeAt: when the first timed pause
+    // ends (ms) while every circle is paused, else 0.
     @ReactMethod
-    fun setAutostartEnabled(enabled: Boolean, promise: Promise) {
+    fun setAutostartEnabled(enabled: Boolean, resumeAt: Double, promise: Promise) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_AUTOSTART, enabled).apply()
+        PauseEndReceiver.set(ctx, resumeAt.toLong())
         ensureBootBaseline(ctx)
         promise.resolve(true)
     }

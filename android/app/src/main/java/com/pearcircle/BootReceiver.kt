@@ -43,6 +43,14 @@ class BootReceiver : BroadcastReceiver() {
             PearCircleLocationModule.recordBootSeen(context)
         }
 
+        // Every circle is on a timed pause: resume if it ended meanwhile, else
+        // set its alarm again.
+        if (PauseEndReceiver.isOver(context)) {
+            PauseEndReceiver.resumeSharing(context)
+            return
+        }
+        PauseEndReceiver.arm(context)
+
         if (!PearCircleLocationModule.isAutostartEnabled(context)) {
             Log.i(TAG, "autostart gate off; not resuming after $action")
             return

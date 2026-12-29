@@ -90,5 +90,9 @@
     <receiver
       android:name=".PearCircleGeofenceReceiver"
       android:exported="false"/>
+    <!-- Turns sharing back on when a timed pause of every circle ends. -->
+    <receiver
+      android:name=".PauseEndReceiver"
+      android:exported="false"/>
   </application>
 </manifest>

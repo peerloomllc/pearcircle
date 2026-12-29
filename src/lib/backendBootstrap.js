@@ -40,11 +40,12 @@ function makeStartLock (startFn) {
 // usable boolean, so leave the gate untouched rather than clobbering it
 // with a guess. When write=true, value is the boolean to mirror (true when
 // sharing is on in at least one circle, including the zero-circles
-// default-on case the worklet folds into the field for us).
+// default-on case the worklet folds into the field for us). resumeAt is when
+// the first timed pause ends while every circle is paused, else 0.
 function autostartGateValue (data, field) {
   const v = data == null ? undefined : data[field]
-  if (typeof v !== 'boolean') return { write: false, value: false }
-  return { write: true, value: v }
+  if (typeof v !== 'boolean') return { write: false, value: false, resumeAt: 0 }
+  return { write: true, value: v, resumeAt: v ? 0 : data.pauseEnds || 0 }
 }
 
 module.exports = { makeStartLock, autostartGateValue }
