@@ -93,6 +93,9 @@ const { TRANSITION_RETENTION_MS, transitionIsExpired } = require('./lib/transiti
 const { RELAY_PUBLIC_KEY, relayThroughFor, relayingDht, lastDirectFailure, relayDialCount } = require('./lib/relay')
 const { createLookAgain } = require('./lib/lookAgain')
 
+// Hyperswarm can swap a working connection for a dead one; see src/lib/hyperswarmDupPatch.js.
+require('./lib/hyperswarmDupPatch').applyDupFix(Hyperswarm)
+
 // Reject values stamped more than 5 minutes in the future against the local
 // clock (proposal §5). Catches replay/forgery and clock skew on the writer.
 const FUTURE_TS_TOLERANCE_MS = 5 * 60 * 1000
