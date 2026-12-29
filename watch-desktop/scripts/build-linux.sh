@@ -116,7 +116,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 Package: pearcircle-watch
 Version: $VERSION
 Architecture: $DEB_ARCH
-Maintainer: PeerLoom LLC <noreply@peerloomllc.com>
+Maintainer: PeerLoom LLC <peerloomllc@proton.me>
 Installed-Size: $(du -sk "$PKGROOT" | cut -f1)
 Section: net
 Priority: optional
