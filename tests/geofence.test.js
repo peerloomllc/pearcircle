@@ -1,4 +1,4 @@
-const { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, clampPlaceRadius, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M, MAX_PLACE_RADIUS_M, ACCURACY_CEILING_M, DWELL_FIXES } = require('../src/lib/geofence')
+const { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, clampPlaceRadius, isUsablePosition, isUsablePlace, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M, MAX_PLACE_RADIUS_M, ACCURACY_CEILING_M, DWELL_FIXES } = require('../src/lib/geofence')
 
 // Thread prev-classification + dwell through a sequence of fixes, exactly as
 // checkPlaceTransitions does. Each entry is [distance, accuracy?]; returns the
@@ -386,5 +386,17 @@ describe('clampPlaceRadius (copying legacy Places into a new circle)', () => {
       expect(c).toBeGreaterThanOrEqual(MIN_PLACE_RADIUS_M)
       expect(c).toBeLessThanOrEqual(MAX_PLACE_RADIUS_M)
     }
+  })
+})
+
+describe('isUsablePosition / isUsablePlace', () => {
+  const place = { id: 'p1', lat: 40, lon: -120, radiusMeters: 100 }
+  test('real spots and small older Places are fine', () => {
+    for (const p of [{ lat: 0, lon: 0 }, { lat: 90, lon: 180 }, { lat: -90, lon: -180 }]) expect(isUsablePosition(p)).toBe(true)
+    for (const radiusMeters of [10, MIN_PLACE_RADIUS_M, MAX_PLACE_RADIUS_M]) expect(isUsablePlace({ ...place, radiusMeters })).toBe(true)
+  })
+  test('anything else is not', () => {
+    for (const p of [null, undefined, 5, {}, { lat: 95, lon: 0 }, { lat: 0, lon: 181 }, { lat: '1', lon: 2 }, { lat: null, lon: 2 }, { lat: NaN, lon: 2 }]) expect(isUsablePosition(p)).toBe(false)
+    for (const bad of [{ lat: 95 }, { lon: -200 }, { id: 5 }, { id: {} }, { radiusMeters: 0 }, { radiusMeters: -5 }, { radiusMeters: '100' }, { radiusMeters: MAX_PLACE_RADIUS_M + 1 }]) expect(isUsablePlace({ ...place, ...bad })).toBe(false)
   })
 })

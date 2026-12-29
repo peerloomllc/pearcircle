@@ -2,6 +2,17 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-29 - Unreadable records are skipped, and recreating a circle after a removal posts no notice
+Tier: T2. Proposal approved by Tim on 2026-12-29 (kept outside this repo).
+Context: every phone in a circle has to treat the same record the same way, and rows that cannot be shown must not reach the screens.
+Choice:
+- `src/lib/badEntry.js` decides what the circle log skips. It looks only at the record itself. Storage errors still reach Autobase: no try/catch around whole records.
+- A Place or position that does not exist on a map is still stored, and left out where it is read (`isUsablePlace`, `isUsablePosition`). Names are read through `shownText`.
+- `circle:recreate` posts the move notice only when nobody was ever removed from the old circle. Otherwise the owner sends the new invite. A removed device sees no notice.
+- An error screen with Reload replaces a page that cannot be drawn.
+Alternatives considered: refusing such Places in apply - older versions store them, so old and new phones would hold different data and stop confirming the same history. Letting the owner post the notice anyway - one more screen, and little gain.
+Consequences: no new records or fields, and valid records apply as before. "Ever removed" also counts an old phone the owner removed and someone who came back. A new list or field shown on screen needs the same care.
+
 ## 2026-12-29 - Autobase saves its own list before the views
 Tier: T2.
 Context: Autobase saves an update in several steps. An app killed in between can build a different view from the other phones, and they then never confirm the same history again (holepunchto/autobase#392 and #394). Entries still sync, but old data is never cleaned up.

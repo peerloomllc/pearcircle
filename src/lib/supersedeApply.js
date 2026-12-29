@@ -41,8 +41,9 @@ function shouldAcceptSupersede ({ keyNew, incoming, ownerKey, existing, now, fut
 //   retryable   - the base is not writable YET, or the read/append hit its
 //                 bound. A repair, a writer re-admission or simply a peer
 //                 turning up fixes it, so we keep a pending row and try again.
-//   terminal    - we are not the owner, or the new circle is gone. No amount of
-//                 waiting changes the answer; retrying would spin forever.
+//   terminal    - we are not the owner, the new circle is gone, or someone was
+//                 removed from the old one. No amount of waiting changes the
+//                 answer; retrying would spin forever.
 const SUPERSEDE_RETRYABLE = new Set(['not_writable', 'append_timeout', 'append_failed', 'circle_unreadable'])
 
 // Attempts before the automatic sweep gives up and leaves it to the owner's
@@ -67,6 +68,8 @@ function supersedeFailureMessage (reason) {
     case 'append_timeout':
     case 'append_failed':
       return "The move notice couldn't be posted into the old circle just now. We'll keep trying. Send members the invite link in the meantime."
+    case 'someone_removed':
+      return 'Someone was removed from this circle, so members get no notice. Send the new invite to the people you want.'
     case 'not_owner':
       return 'Only the circle\'s owner can post the move notice.'
     default:

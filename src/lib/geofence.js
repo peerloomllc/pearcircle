@@ -40,6 +40,19 @@ function clampPlaceRadius (radiusMeters) {
   return Math.min(Math.max(radiusMeters, MIN_PLACE_RADIUS_M), MAX_PLACE_RADIUS_M)
 }
 
+// A spot that exists: the map and the phone's place alerts refuse any other.
+function isUsablePosition (p) {
+  return !!p && Number.isFinite(p.lat) && Math.abs(p.lat) <= 90 &&
+    Number.isFinite(p.lon) && Math.abs(p.lon) <= 180
+}
+
+// A Place that can be shown and watched. Below MIN_PLACE_RADIUS_M is fine here:
+// circles from before that limit hold smaller Places.
+function isUsablePlace (p) {
+  return isUsablePosition(p) && typeof p.id === 'string' &&
+    Number.isFinite(p.radiusMeters) && p.radiusMeters > 0 && p.radiusMeters <= MAX_PLACE_RADIUS_M
+}
+
 // A fix whose reported horizontal accuracy (radius of uncertainty, metres) is
 // worse than this is too blurry to drive a geofence transition and is ignored
 // by the classifier. On GrapheneOS a phone sitting still at home loses the GPS
@@ -225,4 +238,4 @@ function regionAppendDecision ({ sharing, writable } = {}) {
   return 'append'
 }
 
-module.exports = { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, clampPlaceRadius, EARTH_RADIUS_M, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M, MAX_PLACE_RADIUS_M, ACCURACY_CEILING_M, DWELL_FIXES }
+module.exports = { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, clampPlaceRadius, isUsablePosition, isUsablePlace, EARTH_RADIUS_M, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M, MAX_PLACE_RADIUS_M, ACCURACY_CEILING_M, DWELL_FIXES }

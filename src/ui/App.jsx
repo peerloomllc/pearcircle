@@ -5364,6 +5364,7 @@ function CirclesSection ({ active = true, onChanged }) {
         invite: r.invite,
         sourceName: c.name,
         superseded: r.superseded === true,
+        someoneRemoved: r.supersedeReason === 'someone_removed',
         placesSkipped: Array.isArray(r.placesSkipped) ? r.placesSkipped.length : 0,
         placesUnavailable: r.placesUnavailable === true,
       })
@@ -5644,7 +5645,7 @@ function CirclesSection ({ active = true, onChanged }) {
           message={<>
             <strong>{removingWatcher.label}</strong> will stop seeing live locations in <strong>{removingWatcher.circleName}</strong>.
             <span style={{ display: 'block', marginTop: spacing.sm, color: colors.text.secondary }}>
-              It can still see places and positions saved before now. To lock it out completely, recreate the circle.
+              It can still see places and positions saved before now. To lock it out completely, recreate the circle and send the new invite only to the people you want in it.
             </span>
           </>}
           confirmLabel="Remove"
@@ -5674,6 +5675,9 @@ function CirclesSection ({ active = true, onChanged }) {
             Stuck, slow, or cluttered? Recreating rebuilds <strong>{recreatingFor.name}</strong> from scratch while keeping its name and Places. Members rejoin with a fresh invite, and history starts clean.
             <span style={{ display: 'block', marginTop: spacing.sm, color: colors.text.secondary }}>
               The old circle stays put until you delete it, so you can let everyone move over first.
+            </span>
+            <span style={{ display: 'block', marginTop: spacing.sm, color: colors.text.secondary }}>
+              If you ever removed someone from this circle, members get no notice. You send them the new invite yourself.
             </span>
           </>}
           confirmLabel="Recreate"
@@ -5921,6 +5925,8 @@ function RecreatedInviteModal ({ result, onClose }) {
           ? <><strong style={{ color: colors.text.primary, fontWeight: 400 }}>{result.name}</strong> was created from your file with the same Places. Share this invite so people can join.</>
           : result.superseded
             ? <><strong style={{ color: colors.text.primary, fontWeight: 400 }}>{result.name}</strong> is rebuilt on a clean slate with the same Places. Share this invite so members rejoin - anyone on the latest app also gets a one-tap "your group moved" nudge. The old circle stays until you delete it.</>
+            : result.someoneRemoved
+              ? <><strong style={{ color: colors.text.primary, fontWeight: 400 }}>{result.name}</strong> is rebuilt on a clean slate with the same Places. Someone was removed from the old circle, so the new invite was not posted there. Send it to the people you want. Delete the old circle once everyone has joined.</>
             // No nudge landed. Say so plainly: the invite is the only route the
             // members have right now, and a promise of an automatic prompt that
             // may never arrive is worse than no promise. Common when the old

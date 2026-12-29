@@ -7,6 +7,7 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App.jsx'
+import { ErrorBoundary } from './components/ErrorBoundary.jsx'
 import { openTileCache } from './lib/tileCache.js'
 import { installTileFetchInterceptor } from './lib/tileFetch.js'
 
@@ -82,5 +83,6 @@ window.pear = { call, on }
 
 initTileCache().then(() => {
   const root = createRoot(document.getElementById('root'))
-  root.render(<App />)
+  // App subscribes again when it is drawn again, so drop the old handlers.
+  root.render(<ErrorBoundary onReload={() => _eventHandlers.clear()}><App /></ErrorBoundary>)
 })

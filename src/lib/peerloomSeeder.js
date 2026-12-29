@@ -20,6 +20,7 @@
 
 const PREFIX = 'pseeder:'
 const HEX64 = /^[0-9a-f]{64}$/
+const isKey = (k) => typeof k === 'string' && HEX64.test(k)
 
 const recordKey = (seederKey) => PREFIX + seederKey
 function parseRecordKey (key) {
@@ -53,7 +54,7 @@ function acceptRecord ({ key, incoming, existing = null, writerMember, writerRem
   const seederKey = parseRecordKey(key)
   if (!seederKey || !incoming || typeof incoming !== 'object') return false
   if (incoming.v !== 1 || incoming.seederKey !== seederKey) return false
-  if (!HEX64.test(incoming.writer || '') || !HEX64.test(incoming.addedBy || '')) return false
+  if (!isKey(incoming.writer) || !isKey(incoming.addedBy)) return false
   if (!isTime(incoming.addedAt, now, futureToleranceMs) || !isTime(incoming.updatedAt, now, futureToleranceMs)) return false
   if (incoming.updatedAt < incoming.addedAt) return false
   if (incoming.revoked !== undefined && incoming.revoked !== true) return false
