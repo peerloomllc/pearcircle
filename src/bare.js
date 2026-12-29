@@ -36,7 +36,7 @@ const { setupPairChannel, PAIR_PROTOCOL } = require('./pair')
 const { setupSeederPairChannel } = require('./seederPair')
 const { setupLiveChannel, LIVE_PROTOCOL } = require('./liveLocation')
 const { mergeLiveLastSeen } = require('./lib/liveLastSeen')
-const { openSelfCore, openPeerCore, appendFix, readTip, readTipDetailed, readTipUnencrypted } = require('./memberLastKnown')
+const { openSelfCore, openPeerCore, selfCoreBroken, appendFix, readTip, readTipDetailed, readTipUnencrypted } = require('./memberLastKnown')
 const { findSkippedRows } = require('./skippedRows')
 const Protomux = require('protomux')
 const { signValue, verifyValue, verifyValueWithSigner } = require('./lib/sign')
@@ -83,7 +83,7 @@ const { shouldHealSelfTip } = require('./lib/lastKnownHeal')
 const { blindnessVerdict } = require('./lib/blindnessCheck')
 const { repairEscalated: repairValueEscalated, recordRepairFailure, shouldRetryStagedRepair, shouldArmStagedRepairTimer, STAGED_REPAIR_RETRY_MS } = require('./lib/repairRetry')
 const { shouldSwallowFault, parseConflictLog } = require('./lib/conflictSeatbelt')
-const { writerRewindStatus } = require('./lib/rewindGuard')
+const { guardOwnLog } = require('./lib/ownLog')
 const { handleNetworkChange } = require('./lib/networkChange')
 const { newTripState, stepTrip, replayTrip, settleStaleTrip, lastActivityTs, isKnownSpeed, polylineDistanceMeters, TRIP_MIN_DURATION_MS, TRIP_MIN_DISTANCE_M, TRIP_COOLDOWN_DURATION_MS, TRIP_COOLDOWN_CHOICES_MS } = require('./lib/trip')
 const { nextEmittedMode, MODE_BOOT_GRACE_MS } = require('./lib/locationMode')
@@ -434,6 +434,7 @@ const _lastSentWriterSig = new Map()
 // off the hot path (5s sweep); the location:update + appendLastSeen paths
 // consult it. _forceAutobaseLastSeen is the keep-writing safety kill-switch.
 const _lastSeenCutoverCircles = new Set()
+const _lastSeenCutoverChecked = new Set() // circleIds looked at since launch
 const _cutoverBlockedMarked = new Set() // circleIds we've logged a cutover-blocked diagnostic for (re-armed on engage)
 let _forceAutobaseLastSeen = false
 const _degradedCircles = new Set() // circleIds whose base append/read timed out (wedged local Autobase); surfaced as needsRepair, persisted as circleDegraded:{id}, healed by nukeTip on boot / circle:repair (proposal 2026-06-03-autobase-append-hang)
@@ -442,7 +443,6 @@ const _repairStaged = new Set() // circleIds whose rebuild couldn't be mounted i
 const _repairMounting = new Set() // circleIds inside the gen+1 mount race right now, whether from circle:repair or a foreground retry. One mount per circle: two would race to swap _circleBases and leave the loser's base orphaned but live (proposal 2026-07-16)
 const _repairEscalated = new Set() // circleIds whose rebuild lost the mount race REPAIR_MAX_ATTEMPTS times: it won't converge (bloated oplog / forked view), so we stop retrying and the UI offers leave + rejoin. Surfaced as `repairEscalated`, persisted in the circleRepairing:{id} value (proposal 2026-07-16)
 let _lastConflictAt = 0 // ts of the most recent hypercore 'conflict' event; gates the post-conflict seatbelt so it only swallows a fork's fallout, not unrelated bugs (proposal 2026-06-27-fork-conflict-recovery)
-const _rewoundCircles = new Set() // circleIds whose local writer core is behind the network (truncated); appends are blocked while the original tail downloads, then self-clears (proposal 2026-06-27 item 3)
 let _faultHandlersInstalled = false // guards installFaultHandlers against re-running on init retry (lock-contention reattempts)
 const _leavingCircles = new Set() // circleIds with a voluntary circle:leave in flight. Set before we append our left: tombstone, cleared on local teardown. Suppresses autoAppendMemberRow so the membership sweep doesn't mistake our just-written self-leave for a stale tombstone and resurrect our member row with a fresh joinedAt -- which would un-leave us on every peer (and fire a spurious member:joined).
 const _lastGoodSnapshot = new Map() // circleId → last successful snapshotCircle result, served when a bounded snapshot times out so the UI stays populated (proposal 2026-06-03c)
@@ -1220,7 +1220,7 @@ const handlers = {
     // namespace; base.local.key becomes the published bootstrap (proposal
     // §2 amended 2026-05-04).
     const ns = _store.namespace(circleId)
-    const base = new Autobase(ns, null, {
+    const base = newGuardedBase(ns, null, {
       open: openCircleView,
       apply: (nodes, view, b) => applyCircleNodes(nodes, view, b, circleId),
       valueEncoding: 'json',
@@ -1437,14 +1437,21 @@ const handlers = {
     // view once a writer connects. addWriter (slice 6E) flips writable=true.
     // encryptionKey is null for legacy unencrypted invites; in that case
     // Autobase opens without block encryption (proposal 2026-05-19 Compat).
-    const ns = _store.namespace(circleId)
+    // A device that holds nothing of the circle gets a new writer key, by using a
+    // rebuild generation no earlier join had. Its old log may still be with the
+    // others, and writing to it again would fork it (proposal 2026-12-28-lost-entries).
+    const first = _store.get({ key: b4a.from(bootstrap, 'hex'), active: false })
+    await first.ready()
+    const rebuildGen = !first.writable && first.length === 0 ? Date.now() : 0
+    await first.close()
+    const ns = _store.namespace(circleNamespaceKey(circleId, rebuildGen))
     const baseOpts = {
       open: openCircleView,
       apply: (nodes, view, b) => applyCircleNodes(nodes, view, b, circleId),
       valueEncoding: 'json',
     }
     if (encryptionKey) baseOpts.encryptionKey = b4a.from(encryptionKey, 'hex')
-    const base = new Autobase(ns, b4a.from(bootstrap, 'hex'), baseOpts)
+    const base = newGuardedBase(ns, b4a.from(bootstrap, 'hex'), baseOpts)
     await base.ready()
     attachConflictListeners(base, circleId)
 
@@ -1531,6 +1538,7 @@ const handlers = {
       joinedAt,
     }
     if (encryptionKey) record.encryptionKey = encryptionKey
+    if (rebuildGen) record.rebuildGen = rebuildGen
     await _localDb.put('circles:joined:' + circleId, record)
 
     // Auto-follow: push the updated bundle to followed seeders so the
@@ -2677,6 +2685,13 @@ const handlers = {
       // growing. The live broadcast + core append below still run. The last
       // value we wrote stays in the view, so even a brand-new old joiner sees a
       // position until the cutover reverts and we refresh it.
+      // Look before the first position after a launch. A write that is not needed,
+      // made just before the phones compare their logs, forks ours if we lost
+      // entries (proposal 2026-12-28-lost-entries).
+      if (!_lastSeenCutoverChecked.has(circleId)) {
+        _lastSeenCutoverChecked.add(circleId)
+        await withTimeout(updateLastSeenCutover(circleId, base), READ_TIMEOUT_MS)
+      }
       if (_lastSeenCutoverCircles.has(circleId)) continue
       // Movement gate (storage-growth remediation, proposal 2026-05-29):
       // skip the append when we haven't moved far enough since the last
@@ -4006,9 +4021,6 @@ async function safeAppend (base, op, label) {
       mark('circle:degraded-probe', { cid: cid.slice(0, 8), label: label || null })
     }
   }
-  // Rewind guard (proposal 2026-06-27 item 3): never append past a truncated
-  // writer tip while the network still holds the original blocks, or we fork.
-  if (writerRewindBlocked(base, cid)) return false
   const firstAttemptDone = !cid || _firstAppendDone.has(cid)
   if (cid) _firstAppendDone.add(cid)
   beginAppendTrace()
@@ -4042,7 +4054,6 @@ async function safeAppend (base, op, label) {
       send({ event: 'circle:degraded', data: { circleId: cid, degraded: false } })
     }
   }
-  if (ok) scheduleDurabilityFlush() // item 4: bound the WAL-loss window after a writer append
   return ok
 }
 
@@ -4136,34 +4147,6 @@ function dumpAppendStall (base, cid, label) {
   } catch (e) {
     mark('append:stall:dump-failed', { err: e?.message })
   }
-}
-
-// Synchronous, never-throws check on the writer-append hot path. Returns true
-// (block the append) when our own writer core (base.local) is shorter than the
-// longest copy a connected peer advertises for it — which can only mean we were
-// truncated, since nobody else signs our core. In that case we kick off a
-// background download of the original tail and skip the append; lastSeen is
-// last-writer-wins so the next location fix re-appends once we've caught up, and
-// member/transition writes retry on their own sweeps. If no peer is connected
-// (networkLength 0) we are authoritative and the append proceeds. Self-clears.
-function writerRewindBlocked (base, cid) {
-  try {
-    const local = base && base.local
-    if (!local || !local.peers || local.peers.length === 0) return false
-    let networkLen = 0
-    for (const p of local.peers) { const rl = (p && p.remoteLength) || 0; if (rl > networkLen) networkLen = rl }
-    const status = writerRewindStatus({ localLength: local.length, networkLength: networkLen })
-    if (!status.behind) {
-      if (cid && _rewoundCircles.has(cid)) { _rewoundCircles.delete(cid); mark('writer:rewind-cleared', { circle: cid.slice(0, 8), len: local.length }) }
-      return false
-    }
-    if (cid && !_rewoundCircles.has(cid)) {
-      _rewoundCircles.add(cid)
-      mark('writer:rewind-detected', { circle: cid.slice(0, 8), localLen: status.downloadFrom, networkLen: status.downloadTo })
-    }
-    try { local.download({ start: status.downloadFrom, end: status.downloadTo }) } catch (e) { /* download is best-effort */ }
-    return true
-  } catch (e) { return false } // a guard bug must never block all appends
 }
 
 // Bounded snapshotCircle (proposal 2026-06-03c). A corrupt base stalls the
@@ -4706,6 +4689,7 @@ async function tearDownCircleLocally (circleId) {
   _firstLastKnownWriteMarked.delete(circleId)
   _firstPeerLastKnownMarked.delete(circleId)
   _lastSeenCutoverCircles.delete(circleId)
+  _lastSeenCutoverChecked.delete(circleId)
   _cutoverBlockedMarked.delete(circleId)
   _lastSentLastknownSig.delete(circleId)
   _lastSentWriterSig.delete(circleId)
@@ -5563,6 +5547,11 @@ function circleNamespaceKey (circleId, rebuildGen) {
   return rebuildGen ? circleId + ':r' + rebuildGen : circleId
 }
 
+// Below APPEND_TIMEOUT_MS, so a write that waits for this device's own missing
+// entries fails instead of marking the circle as damaged.
+const OWN_LOG_WAIT_MS = 5000
+const newGuardedBase = (...args) => guardOwnLog(new Autobase(...args), { waitMs: OWN_LOG_WAIT_MS })
+
 // Build (but do not register) a circle's Autobase under its rebuildGen
 // namespace. Split out so circle:repair can build the rebuilt base BEFORE
 // swapping out the old one — a hung build then never leaves the circle
@@ -5575,7 +5564,7 @@ async function buildCircleAutobase (circleId, bootstrapHex, encryptionKeyHex, re
     valueEncoding: 'json',
   }
   if (encryptionKeyHex) baseOpts.encryptionKey = b4a.from(encryptionKeyHex, 'hex')
-  const base = new Autobase(ns, b4a.from(bootstrapHex, 'hex'), baseOpts)
+  const base = newGuardedBase(ns, b4a.from(bootstrapHex, 'hex'), baseOpts)
   await base.ready()
   attachConflictListeners(base, circleId)
   // Fresh mount, fresh append health: the first append against it has to wait
@@ -6463,9 +6452,19 @@ async function circleEncKeyHex (circleId) {
 }
 
 // Open (creating on first use) our own last-known core for a circle, cached.
+const _lastKnownSelfOpening = new Map() // circleId -> promise, so callers share one open
 async function ensureSelfLastKnownCore (circleId) {
-  let core = _lastKnownSelfCores.get(circleId)
-  if (core) return core
+  const core = _lastKnownSelfCores.get(circleId)
+  if (core && !selfCoreBroken(core)) return core
+  let opening = _lastKnownSelfOpening.get(circleId)
+  if (!opening) {
+    opening = openSelfLastKnownCore(circleId, core).finally(() => _lastKnownSelfOpening.delete(circleId))
+    _lastKnownSelfOpening.set(circleId, opening)
+  }
+  return opening
+}
+
+async function openSelfLastKnownCore (circleId, broken) {
   const encKey = await circleEncKeyHex(circleId)
   // Refuse to write positions in the clear. If this circle is encrypted (its
   // joined record carries an encryptionKey) but we could not resolve one, the
@@ -6477,7 +6476,19 @@ async function ensureSelfLastKnownCore (circleId) {
     mark('lastknown:refused-plaintext', { cid: circleId.slice(0, 8) })
     return null
   }
-  core = openSelfCore(_store, circleId, encKey)
+  // A crash can leave this core behind what others hold of it. It only carries
+  // the latest position, so start a new one and announce that.
+  const nameKey = 'lastknownSelfName:' + circleId
+  if (broken) {
+    await _localDb.put(nameKey, 'self:' + Date.now())
+    _lastKnownSelfCores.delete(circleId)
+    _lastKnownAnnounced.delete(circleId)
+    broken.close().catch(() => {})
+    mark('lastknown:self-replaced', { cid: circleId.slice(0, 8) })
+  }
+  const name = (await _localDb.get(nameKey))?.value
+  const core = openSelfCore(_store, circleId, encKey, name)
+  await core.ready()
   _lastKnownSelfCores.set(circleId, core)
   return core
 }
@@ -6507,6 +6518,7 @@ async function appendSelfLastKnown (circleId, value) {
   const core = await ensureSelfLastKnownCore(circleId)
   if (!core) return // refused rather than write in the clear; retried next fix
   await appendFix(core, value)
+  scheduleDurabilityFlush()
   if (!_firstLastKnownWriteMarked.has(circleId)) {
     _firstLastKnownWriteMarked.add(circleId)
     mark('lastknown:first-write', { circleId: circleId.slice(0, 8) })
@@ -6590,6 +6602,12 @@ async function refreshPeerLastKnown (circleId) {
     if (!value || typeof value.coreKey !== 'string') { unusable++; continue }
     if (value.pubkey !== pubkey || !verifyValue(value)) { unusable++; continue }
     let core = peerCores.get(pubkey)
+    if (core && core.key && b4a.toString(core.key, 'hex') !== value.coreKey) {
+      // The member replaced their core.
+      core.close().catch(() => {})
+      core = null
+      _lastKnownPlaintextPeers.delete(circleId + ':' + pubkey)
+    }
     if (!core) {
       core = openPeerCore(_store, value.coreKey, encKey)
       peerCores.set(pubkey, core)
@@ -8047,7 +8065,6 @@ async function postSupersede (oldCircleId, newCircleId) {
     mark('circle:supersede:append-failed', { cid: oldCircleId.slice(0, 8), timedOut })
     return { ok: false, reason: timedOut ? 'append_timeout' : 'append_failed' }
   }
-  scheduleDurabilityFlush()
   return { ok: true }
 }
 
@@ -8228,23 +8245,16 @@ function startStoreFlushTimer () {
   _storeFlushTimer = setInterval(() => { flushStore('interval') }, STORE_FLUSH_INTERVAL_MS)
 }
 
-// Durability ordering (proposal 2026-06-27 item 4 / decision 5b). The interval
-// flush above leaves up to 5 min (or until the 64 MB write buffer fills) where
-// a just-appended writer block lives only in the WAL — if a crash loses the WAL
-// (the bad_alloc boot wedge), that block is gone locally but peers may already
-// hold it, leaving us behind the network on our own core: the truncation that
-// the rewind guard then has to clean up. Shrink that window: schedule a
-// coalesced flush ~1.5s after a writer append. Coalesced (not debounced/reset)
-// so a burst of appends still flushes within ~1.5s of the FIRST one, bounding
-// the durability gap regardless of append rate. Reuses the small-frequent
-// flusher, so it never grows into the giant first-flush that wedged boot.
+// Save our last-known position core soon after a fix, so a crash rarely leaves it
+// behind what others hold. lib/ownLog.js does this for the circle's own log.
+// Coalesced: a burst of fixes shares one save ~1.5 s after the first.
 const DURABILITY_FLUSH_MS = 1500
 let _durabilityFlushTimer = null
 function scheduleDurabilityFlush () {
   if (_durabilityFlushTimer) return
   _durabilityFlushTimer = setTimeout(() => {
     _durabilityFlushTimer = null
-    flushStore('writer-append').catch(() => {})
+    flushStore('lastknown').catch(() => {})
   }, DURABILITY_FLUSH_MS)
   if (_durabilityFlushTimer && _durabilityFlushTimer.unref) _durabilityFlushTimer.unref()
 }

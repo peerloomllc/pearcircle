@@ -2,6 +2,13 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-28 - A phone fetches its own lost entries before writing, and gets a new key on every join
+Tier: T3. Proposal `proposals/2026-12-28-lost-entries.md`.
+Context: after a crash a phone can hold fewer of its own entries than the others do. Its next write then never reached them, or forked its log. The last-known position log broke the same way.
+Choice: `src/lib/ownLog.js` (copy from `@peerloom/core`) saves every write and fetches missing entries first; it replaces `rewindGuard.js`. Joining uses a new `rebuildGen` when the phone holds nothing of the circle. A broken position log is replaced and announced again, and others switch to it at once. The first position after a launch waits for the check whether the circle's log still needs positions.
+Alternatives considered: fetching the missing part of the position log - it does not help after a fork.
+Consequences: a write can take up to 5 s, then fails with an error, while missing entries are fetched. A write made after losing saved data, before any other phone is reached, still forks; Repair fixes that.
+
 ## 2026-12-28 - Rows an older version skipped are added again; new kinds of rows wait for everyone
 Tier: T2. Proposal `proposals/2026-12-28-skipped-rows.md`, approved by Tim (PR #314).
 Context: Autobase applies each entry once, so a phone whose version did not know a kind of row (`removed:`, `lastknownCore:`, `supersede:`, `hidden:`, `pseeder:`, `watcher:`, `watcherRemoved:`) never got it, not even after updating.
