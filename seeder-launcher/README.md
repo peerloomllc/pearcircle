@@ -2,7 +2,9 @@
 
 > **Retired.** This seeder is no longer released (last build 1.1.5).
 > [PeerLoom Seeder](https://github.com/peerloomllc/peerloom-seeder) replaces it
-> for PearCircle and the other PeerLoom apps. This folder is kept for reference.
+> for PearCircle and the other PeerLoom apps. If you still run this one, pair your
+> phone with PeerLoom Seeder, then uninstall this one. This folder is kept for
+> reference.
 
 A desktop app that keeps a PearCircle circle's data online when no member device is.
 
