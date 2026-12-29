@@ -888,7 +888,7 @@ function stopLocation(data: any): Promise<any> {
 async function onBackendReady(data: any) {
   if (Platform.OS === 'android') {
     const gate = autostartGateValue(data, 'sharingAnyEnabled')
-    if (gate.write) PearCircleLocation?.setAutostartEnabled?.(gate.value).catch(() => {})
+    if (gate.write) PearCircleLocation?.setAutostartEnabled?.(gate.value, gate.resumeAt).catch(() => {})
   }
   if (data?.sharingAnyEnabled === false) {
     // What iOS wakes us for outlives the app, so stop it again on every launch.
@@ -957,7 +957,7 @@ function registerNativeActionHandlers() {
   onEvent('sharing:changed', async (data) => {
     if (Platform.OS === 'android') {
       const gate = autostartGateValue(data, 'anyEnabled')
-      if (gate.write) PearCircleLocation?.setAutostartEnabled?.(gate.value).catch(() => {})
+      if (gate.write) PearCircleLocation?.setAutostartEnabled?.(gate.value, gate.resumeAt).catch(() => {})
     }
     if (typeof data?.anyEnabled !== 'boolean') return
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') return

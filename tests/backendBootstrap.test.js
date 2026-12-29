@@ -68,19 +68,25 @@ describe('makeStartLock', () => {
 
 describe('autostartGateValue', () => {
   test('sharing:changed -> mirrors anyEnabled when boolean', () => {
-    expect(autostartGateValue({ anyEnabled: true }, 'anyEnabled')).toEqual({ write: true, value: true })
-    expect(autostartGateValue({ anyEnabled: false }, 'anyEnabled')).toEqual({ write: true, value: false })
+    expect(autostartGateValue({ anyEnabled: true }, 'anyEnabled')).toEqual({ write: true, value: true, resumeAt: 0 })
+    expect(autostartGateValue({ anyEnabled: false }, 'anyEnabled')).toEqual({ write: true, value: false, resumeAt: 0 })
   })
 
   test('ready -> mirrors sharingAnyEnabled when boolean', () => {
-    expect(autostartGateValue({ sharingAnyEnabled: true }, 'sharingAnyEnabled')).toEqual({ write: true, value: true })
-    expect(autostartGateValue({ sharingAnyEnabled: false }, 'sharingAnyEnabled')).toEqual({ write: true, value: false })
+    expect(autostartGateValue({ sharingAnyEnabled: true }, 'sharingAnyEnabled')).toEqual({ write: true, value: true, resumeAt: 0 })
+    expect(autostartGateValue({ sharingAnyEnabled: false }, 'sharingAnyEnabled')).toEqual({ write: true, value: false, resumeAt: 0 })
   })
 
   test('missing / non-boolean field -> do not touch the gate', () => {
-    expect(autostartGateValue({}, 'anyEnabled')).toEqual({ write: false, value: false })
-    expect(autostartGateValue({ anyEnabled: 'yes' }, 'anyEnabled')).toEqual({ write: false, value: false })
-    expect(autostartGateValue(null, 'anyEnabled')).toEqual({ write: false, value: false })
-    expect(autostartGateValue(undefined, 'sharingAnyEnabled')).toEqual({ write: false, value: false })
+    expect(autostartGateValue({}, 'anyEnabled')).toEqual({ write: false, value: false, resumeAt: 0 })
+    expect(autostartGateValue({ anyEnabled: 'yes' }, 'anyEnabled')).toEqual({ write: false, value: false, resumeAt: 0 })
+    expect(autostartGateValue(null, 'anyEnabled')).toEqual({ write: false, value: false, resumeAt: 0 })
+    expect(autostartGateValue(undefined, 'sharingAnyEnabled')).toEqual({ write: false, value: false, resumeAt: 0 })
+  })
+
+  test('resumeAt is the end of a timed pause, only while every circle is paused', () => {
+    expect(autostartGateValue({ anyEnabled: false, pauseEnds: 5000 }, 'anyEnabled').resumeAt).toBe(5000)
+    expect(autostartGateValue({ anyEnabled: false, pauseEnds: null }, 'anyEnabled').resumeAt).toBe(0)
+    expect(autostartGateValue({ anyEnabled: true, pauseEnds: 5000 }, 'anyEnabled').resumeAt).toBe(0)
   })
 })

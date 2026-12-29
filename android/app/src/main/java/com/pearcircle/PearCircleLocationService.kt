@@ -138,7 +138,15 @@ class PearCircleLocationService : Service() {
         // A null intent is a START_STICKY restart after the OS killed the
         // process: the worklet died with it, so bring it back the same way.
         if (intent == null || intent.getBooleanExtra(EXTRA_FROM_BOOT, false)) {
-            BackendHeadlessTaskService.ensureStarted(applicationContext)
+            val started = BackendHeadlessTaskService.ensureStarted(applicationContext)
+            // Resuming after a pause, but nothing is there to send the location:
+            // say so instead of showing "Sharing your location".
+            if (!started && PearCircleLocationModule.instance == null && PauseEndReceiver.isOver(this)) {
+                Log.w(TAG, "pause ended, but the phone blocked the backend")
+                PauseEndReceiver.notifyEnded(this)
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
         }
         // START_STICKY: if the OS kills us under memory pressure, retry
         // when resources free up. Only with background location: without it

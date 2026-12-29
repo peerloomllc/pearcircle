@@ -2603,12 +2603,17 @@ const handlers = {
     // as visible even if the muting peer's app died before resume.
     await writePresenceToCircle(circleId, enabled ? 'visible' : 'muted', effectiveExpiresAt)
     const anyEnabled = anyCircleEnabled()
-    send({ event: 'sharing:changed', data: { circleId, enabled, expiresAt: effectiveExpiresAt, anyEnabled, pauseEnds: anyPauseEnds() } })
+    send({ event: 'sharing:changed', data: { circleId, enabled, expiresAt: effectiveExpiresAt, anyEnabled, pauseEnds: firstPauseEnd() } })
     return { ok: true, circleId, enabled, expiresAt: effectiveExpiresAt, anyEnabled }
   },
 
   'location:update': async ({ lat, lon, accuracy, ts, speed, battery, isCharging } = {}) => {
     if (!_initialized) return { ok: false, reason: 'not_initialized' }
+    // The pause timer stands still while the phone sleeps, so a pause can be
+    // over before it fires.
+    for (const [cid, p] of _circleSharing) {
+      if (!p.enabled && p.expiresAt && p.expiresAt <= Date.now()) await autoResumeCircleSharing(cid)
+    }
     // Per-circle sharing gate: if EVERY circle is muted, drop the update.
     // The shell-side FGS lifecycle stops the foreground service in this
     // state, but a queued native event can still slip through during the
@@ -3536,9 +3541,10 @@ function anyCircleEnabled () {
   return false
 }
 
-// Whether a paused circle resumes by itself at a set time.
-function anyPauseEnds () {
-  return [..._circleBases.keys()].some((cid) => !!getCircleSharing(cid).expiresAt)
+// When the first timed pause ends (ms), or null if no pause has an end time.
+function firstPauseEnd () {
+  const ends = [..._circleBases.keys()].map((cid) => getCircleSharing(cid).expiresAt).filter(Boolean)
+  return ends.length ? Math.min(...ends) : null
 }
 
 async function persistCircleSharing (circleId, enabled, expiresAt) {
@@ -3590,7 +3596,7 @@ async function autoResumeCircleSharing (circleId) {
   await writePresenceToCircle(circleId, 'visible', null)
   send({
     event: 'sharing:changed',
-    data: { circleId, enabled: true, expiresAt: null, auto: true, anyEnabled: anyCircleEnabled(), pauseEnds: anyPauseEnds() },
+    data: { circleId, enabled: true, expiresAt: null, auto: true, anyEnabled: anyCircleEnabled(), pauseEnds: firstPauseEnd() },
   })
 }
 
@@ -8860,7 +8866,7 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
       // location service on cold start; if every circle is muted, skip
       // the FGS until the user resumes sharing.
       sharingAnyEnabled: anyCircleEnabled(),
-      pauseEnds: anyPauseEnds(),
+      pauseEnds: firstPauseEnd(),
     },
   })
 }
