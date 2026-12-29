@@ -2,6 +2,13 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-29 - Autobase saves its own list before the views
+Tier: T2.
+Context: Autobase saves an update in several steps. An app killed in between can build a different view from the other phones, and they then never confirm the same history again (holepunchto/autobase#392 and #394). Entries still sync, but old data is never cleaned up.
+Choice: `src/lib/autobaseSaveOrder.js` (copy from `@peerloom/core`) changes the order when the app starts. It switches itself off if Autobase's code changes, and `tests/autobaseSaveOrder.test.js` fails then.
+Alternatives considered: `patch-package`, as in PearCal - a patched package can be missing after a pull. Waiting for Autobase - 7.28.2 has both problems.
+Consequences: No change to stored or sent data. Phones that already disagree are not repaired. Remove it once an Autobase release has both fixes.
+
 ## 2026-12-28 - A phone fetches its own lost entries before writing, and gets a new key on every join
 Tier: T3. Proposal `proposals/2026-12-28-lost-entries.md`.
 Context: after a crash a phone can hold fewer of its own entries than the others do. Its next write then never reached them, or forked its log. The last-known position log broke the same way.

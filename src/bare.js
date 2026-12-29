@@ -96,6 +96,9 @@ const { createLookAgain } = require('./lib/lookAgain')
 // Hyperswarm can swap a working connection for a dead one; see src/lib/hyperswarmDupPatch.js.
 require('./lib/hyperswarmDupPatch').applyDupFix(Hyperswarm)
 
+// An app killed mid-save must still agree with the other phones afterwards; see src/lib/autobaseSaveOrder.js.
+require('./lib/autobaseSaveOrder').applySaveOrderFix(Autobase)
+
 // Reject values stamped more than 5 minutes in the future against the local
 // clock (proposal §5). Catches replay/forgery and clock skew on the writer.
 const FUTURE_TS_TOLERANCE_MS = 5 * 60 * 1000
