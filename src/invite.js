@@ -103,9 +103,17 @@ function stripPathTrailingSlash (url) {
   return url
 }
 
+// The same link with its values behind "?". Links can also carry them behind
+// "#". Both forms stay readable for good. Same as PearCal's plainInvite.
+function plainInvite (url) {
+  const hash = url.indexOf('#')
+  if (hash < 0 || !/[#&]circle=/.test(url.slice(hash))) return url
+  return url.slice(0, hash).split('?')[0] + '?' + url.slice(hash + 1)
+}
+
 function parseInvite (url) {
   if (typeof url !== 'string') return { ok: false, error: 'url must be a string' }
-  url = stripPathTrailingSlash(url)
+  url = stripPathTrailingSlash(plainInvite(url))
 
   let scheme, qs
   if (url.startsWith(HTTPS_HOST_PATH + '?')) {

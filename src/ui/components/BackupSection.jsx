@@ -72,9 +72,10 @@ function PasswordForm ({ intro, submitLabel, busy, error, onSubmit, onCancel }) 
   )
 }
 
-// Pick a backup file, enter its password, restore, restart. Used in Settings
-// and on the welcome screen.
-export function RestoreBackupFlow ({ onCancel }) {
+// Pick a backup file, enter its password, restore, restart. Used in Settings,
+// on the welcome screen and on the page for copied data, which has to start
+// over first (`before`).
+export function RestoreBackupFlow ({ onCancel, before }) {
   const [contents, setContents] = useState(null)
   const [pw, setPw] = useState('')
   const [busy, setBusy] = useState(false)
@@ -94,6 +95,7 @@ export function RestoreBackupFlow ({ onCancel }) {
     setBusy(true)
     setError(null)
     try {
+      await before?.()
       await call('account:restore', { contents, password: pw })
       // The restored account already has a name, so skip onboarding after
       // the reload.

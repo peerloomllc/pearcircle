@@ -516,3 +516,27 @@ describe('seeder-pair link', () => {
     expect(parseSeederPairLink(slashed).ok).toBe(true)
   })
 })
+
+describe('values behind "#"', () => {
+  const names = ['Smith Family', 'A#1 & B?', 'Zoë + 50%', '#circle=x']
+  const behindHash = (url) => url.replace('?', '#')
+
+  test.each(names)('reads the same as behind "?": %s', (name) => {
+    for (const scheme of ['https', 'pear']) {
+      const url = buildInvite({ ...VALID, name, encryptionKey: VALID_ENC, scheme })
+      const parsed = parseInvite(url)
+      expect(parsed).toMatchObject({ ok: true, name, encryptionKey: VALID_ENC, scheme })
+      expect(parseInvite(behindHash(url))).toEqual(parsed)
+    }
+  })
+
+  test('with a slash before it, and for a watch invite', () => {
+    const url = behindHash(buildInvite({ ...VALID, role: 'watch' }))
+    expect(parseInvite(url)).toMatchObject({ ok: true, role: 'watch' })
+    expect(parseInvite(url.replace('join#', 'join/#'))).toMatchObject({ ok: true, role: 'watch' })
+  })
+
+  test('links still go out behind "?"', () => {
+    expect(buildInvite(VALID)).not.toContain('#')
+  })
+})

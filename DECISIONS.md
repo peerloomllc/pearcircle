@@ -2,6 +2,19 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-29 - Leaving a circle erases its logs from the phone
+Tier: T2. Proposal approved by Tim on 2026-12-29 (kept outside this repo).
+Context: leaving closed a circle's logs and kept them. The stop of 2026-05-29 was about clearing logs of a circle that is still in use, and it still stands.
+Choice:
+- `src/lib/circleErase.js` deletes every log of the circle after its Autobase is closed: writers, last-known positions, the view logs and the empty logs a view starts with. The list is saved as `erase:{circleId}` first; init finishes it before any circle is opened, and the circle cannot be joined until then. Nothing is erased when another joined circle has the same bootstrap.
+- Joining again already uses a new writer key when the phone holds nothing of the circle. The last-known position log now gets a new name then too.
+- Past pauses are kept for 7 days in `pauses:{circleId}`, and a trip that touches one is not shared with that circle.
+- Expired trips and arrivals are left out where they are read. Only apply can change a circle's view, so the sweeps over it are gone.
+- A store that was copied from another phone is set aside as `store-copied` once the person chooses to start over. Automatic backup is turned off then.
+- On iOS, `AppDelegate` marks `Documents/pearcircle` as not for backup on every launch, and all logs are in that folder.
+Alternatives considered: clearing blocks as the seeder does, or deleting only the writer logs - both leave a half-empty Autobase that stops the app when the circle is joined again. The backup mark in an Expo module, as in PearCare - the location module can write before JS runs.
+Consequences: `findCircleLogs` uses Autobase's own `_createManifest`; `tests/circleErase.test.js` fails if that changes. Leaving and joining again on one phone leaves an unused writer in the circle, as reinstalling does. Circles left with an older version stay stored. A leave that nobody received before the logs were erased is not passed on later. Deleting a shared trip still leaves its route in the circle's history; removing that needs its own store (T3).
+
 ## 2026-12-29 - Unreadable records are skipped, and recreating a circle after a removal posts no notice
 Tier: T2. Proposal approved by Tim on 2026-12-29 (kept outside this repo).
 Context: every phone in a circle has to treat the same record the same way, and rows that cannot be shown must not reach the screens.

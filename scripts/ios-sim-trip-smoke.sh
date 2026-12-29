@@ -140,7 +140,7 @@ mac "xcrun simctl privacy $UDID grant location-always $BUNDLE_ID"
 step "clear previous trace files"
 CONTAINER="$(mac "xcrun simctl get_app_container $UDID $BUNDLE_ID data")"
 info "container $CONTAINER"
-mac "rm -f '$CONTAINER/Documents/trips.log' '$CONTAINER/Documents/fixbuffer.log' '$CONTAINER/Documents/coldstart.log'"
+mac "rm -f '$CONTAINER/Documents/pearcircle/trips.log' '$CONTAINER/Documents/pearcircle/fixbuffer.log' '$CONTAINER/Documents/pearcircle/coldstart.log'"
 
 # ── 5. Drive, killing the app mid-route ─────────────────────────────────────
 step "start simulated drive (${DRIVE_SPEED} m/s, $ROUTE_START -> $ROUTE_END)"
@@ -184,13 +184,13 @@ sleep 25
 # ── 7. Read the trace and judge ─────────────────────────────────────────────
 step "pull trips.log"
 OUT="${OUT_DIR:-/tmp}/pearcircle-sim-trips.log"
-scp -q "${MAC_MINI}:$CONTAINER/Documents/trips.log" "$OUT" 2>/dev/null || fail "no trips.log was written - the worklet never saw a fix"
+scp -q "${MAC_MINI}:$CONTAINER/Documents/pearcircle/trips.log" "$OUT" 2>/dev/null || fail "no trips.log was written - the worklet never saw a fix"
 info "wrote $OUT"
 echo
 awk '{ $1=strftime("%H:%M:%S", $1/1000); print }' "$OUT" 2>/dev/null || cat "$OUT"
 echo
 
-FIXBUF_LINES="$(mac "wc -l < '$CONTAINER/Documents/fixbuffer.log' 2>/dev/null || echo 0" | tr -d ' ')"
+FIXBUF_LINES="$(mac "wc -l < '$CONTAINER/Documents/pearcircle/fixbuffer.log' 2>/dev/null || echo 0" | tr -d ' ')"
 
 step "verdict"
 sessions=$(grep -c ' session-start ' "$OUT" || true)

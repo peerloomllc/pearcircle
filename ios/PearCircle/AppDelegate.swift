@@ -13,6 +13,8 @@ public class AppDelegate: ExpoAppDelegate {
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
+    keepDataOutOfBackups()
+
     let delegate = ReactNativeDelegate()
     let factory = ExpoReactNativeFactory(delegate: delegate)
     delegate.dependencyProvider = RCTAppDependencyProvider()
@@ -24,6 +26,24 @@ public class AppDelegate: ExpoAppDelegate {
     // The window is made by SceneDelegate, below.
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  // Everything the app stores is in Documents/pearcircle, and iOS backs up
+  // Documents by default. Marking the folder covers what is inside. Set on every
+  // launch, as the mark is not kept when a phone is restored.
+  // Here and not in JS: iOS also starts the app in the background, where the
+  // location module writes its log before the page or the worklet runs.
+  private func keepDataOutOfBackups() {
+    let files = FileManager.default
+    let docs = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    var folder = docs.appendingPathComponent("pearcircle", isDirectory: true)
+    try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+    // Older versions kept this log next to the folder. It can hold the fixes of a
+    // trip that is still running.
+    try? files.moveItem(at: docs.appendingPathComponent("fixbuffer.log"), to: folder.appendingPathComponent("fixbuffer.log"))
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? folder.setResourceValues(values)
   }
 
   // Linking API

@@ -5630,7 +5630,7 @@ function CirclesSection ({ active = true, onChanged }) {
                     </span>
                   )}
                 </>
-              : <>Leave <strong>{confirmingFor.name}</strong>? You will stop sharing with this circle. You can rejoin later if someone shares the invite again.</>}
+              : <>Leave <strong>{confirmingFor.name}</strong>? You will stop sharing with this circle, and its places and history are erased from this phone. The others keep what you shared before. You can rejoin later if someone shares the invite again.</>}
             confirmLabel={isDelete ? 'Delete' : 'Leave'}
             destructive
             busy={pending === confirmingFor.circleId}
@@ -8816,7 +8816,7 @@ function TripDetailView ({ startTs, ownerPubkey, myPubkey, ownerName, distanceUn
       {confirmingDelete && trip && (
         <ConfirmSheet
           title='Delete this trip?'
-          message={<>This deletes the trip from this device and from any circles you shared it with. It can't be undone.</>}
+          message={<>This removes the trip from this phone and from everyone's trip list. Phones that already received the route may still have it in their stored history.</>}
           confirmLabel='Delete'
           destructive
           busy={deleting}

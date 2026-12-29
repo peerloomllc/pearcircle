@@ -103,9 +103,9 @@ class PearCircleLocationModule: RCTEventEmitter, CLLocationManagerDelegate {
   // so the drain never double-processes a fix the trip machine already saw.
   private lazy var fixLogURL: URL = {
     let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    // In Documents so it is pullable with `xcrun devicectl ... copy from ...
-    // Documents/fixbuffer.log`, same as coldstart.log / trips.log.
-    return docs.appendingPathComponent("fixbuffer.log")
+    // In Documents so it can be pulled off the phone, same as coldstart.log and
+    // trips.log. AppDelegate keeps this folder out of backups.
+    return docs.appendingPathComponent("pearcircle/fixbuffer.log")
   }()
   private let fixLogQueue = DispatchQueue(label: "com.pearcircle.fixlog")
   private var fixLogAppendsSinceCompact = 0
