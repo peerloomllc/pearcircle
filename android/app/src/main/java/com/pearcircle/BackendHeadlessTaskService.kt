@@ -86,12 +86,14 @@ class BackendHeadlessTaskService : HeadlessJsTaskService() {
         // Start the headless task to bring the worklet up. Idempotent at the
         // JS layer (the start lock no-ops if the Activity already started the
         // backend). Wrapped so a refusal logs instead of crashing the FGS.
-        fun ensureStarted(ctx: Context) {
+        // False if the phone did not start it (startService returns null when
+        // the phone's own app manager blocks it, seen on a TCL).
+        fun ensureStarted(ctx: Context): Boolean =
             try {
-                ctx.startService(Intent(ctx, BackendHeadlessTaskService::class.java))
+                ctx.startService(Intent(ctx, BackendHeadlessTaskService::class.java)) != null
             } catch (e: Exception) {
                 Log.w(TAG, "headless backend start refused: ${e.message}")
+                false
             }
-        }
     }
 }

@@ -69,7 +69,7 @@ class PauseEndReceiver : BroadcastReceiver() {
             }
         }
 
-        private fun notifyEnded(ctx: Context) {
+        fun notifyEnded(ctx: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 notifications(ctx).createNotificationChannel(
                     NotificationChannel(CHANNEL_ID, "Pause ended", NotificationManager.IMPORTANCE_DEFAULT),
