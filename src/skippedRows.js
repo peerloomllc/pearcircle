@@ -7,7 +7,7 @@
 // These kinds came after 1.0.0. Do not add more: a new kind of row waits until
 // every member's version knows it, as `coowner:` does (DECISIONS.md, 2026-12-28).
 
-const b4a = require('b4a')
+const { readRecord } = require('./lib/badEntry')
 
 const KINDS = ['removed:', 'lastknownCore:', 'supersede:', 'hidden:', 'pseeder:', 'watcher:', 'watcherRemoved:']
 
@@ -25,8 +25,7 @@ async function findSkippedRows (base) {
         const block = await core.get(i, { wait: false })
         const bytes = block && block.node && block.node.value
         if (!bytes || !bytes.length) continue
-        let op
-        try { op = JSON.parse(b4a.toString(bytes)) } catch { continue }
+        const op = readRecord(bytes)
         if (op?.type !== 'put' || typeof op.key !== 'string' || !KINDS.some((k) => op.key.startsWith(k))) continue
         // Without a signature (removals before 1.1.5) only the owner's own
         // writer counts, so adding it again would do nothing.

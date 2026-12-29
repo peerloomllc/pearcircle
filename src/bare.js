@@ -38,6 +38,8 @@ const { setupLiveChannel, LIVE_PROTOCOL } = require('./liveLocation')
 const { mergeLiveLastSeen } = require('./lib/liveLastSeen')
 const { openSelfCore, openPeerCore, selfCoreBroken, appendFix, readTip, readTipDetailed, readTipUnencrypted } = require('./memberLastKnown')
 const { findSkippedRows } = require('./skippedRows')
+const { isWriterKey, recordEncoding } = require('./lib/badEntry')
+const { shownText } = require('./lib/text')
 const Protomux = require('protomux')
 const { signValue, verifyValue, verifyValueWithSigner } = require('./lib/sign')
 const { shouldAcceptSeederRow, buildSeederRevoke, buildSeederAdmission, buildSeederGone, sanitizeSeederNickname } = require('./lib/seederApply')
@@ -57,9 +59,10 @@ const { circleIsDeleted, memberHiddenByLeft, memberHiddenByRemoved, shouldAccept
 const { memberHiddenByHide, memberLastActiveAt, canHideMember, shouldAcceptHiddenRow } = require('./lib/memberHide')
 const { shouldAcceptWatcherRow, shouldAcceptWatcherRemovedRow, watcherActive, checkWatcherHello, normalizeWatcherLabel } = require('./lib/watcher')
 const { liveRecipientSet } = require('./lib/liveRecipients')
+const { isRemoved, someoneWasRemoved } = require('./lib/removedRows')
 const accountBackup = require('./lib/accountBackup')
 const { OWNER_V2_CAP, activeCoowners, isAuthorized, hasOwnerV2Cap, circleOwnerV2Ready, shouldAcceptCircleRow, shouldAcceptSignedRemovedRow, shouldAcceptCoownerRow } = require('./lib/ownerAuth')
-const { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M } = require('./lib/geofence')
+const { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, isUsablePosition, isUsablePlace, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M } = require('./lib/geofence')
 const geofencePersist = require('./lib/geofencePersist')
 const { shouldAppendLastSeen } = require('./lib/lastSeenGate')
 const {
@@ -845,6 +848,12 @@ function isDeleted (place) {
   return place != null && place.deleted === true
 }
 
+// A row that is not a usable Place is still stored, as older versions do, so
+// every version holds the same data. It is only left out where Places are read.
+function isLivePlace (place) {
+  return !isDeleted(place) && isUsablePlace(place)
+}
+
 // IPC duplex. On mobile the RN shell exposes BareKit.IPC. On a standalone
 // bare-runtime CLI launch (the desktop blind-seeder launcher spawns
 // `bare src/bare.js --seed`) BareKit is undefined; bridge to bare-process
@@ -1226,7 +1235,7 @@ const handlers = {
     const base = newGuardedBase(ns, null, {
       open: openCircleView,
       apply: (nodes, view, b) => applyCircleNodes(nodes, view, b, circleId),
-      valueEncoding: 'json',
+      valueEncoding: recordEncoding,
       encryptionKey: encryptionKeyBuf,
     })
     await base.ready()
@@ -1451,7 +1460,7 @@ const handlers = {
     const baseOpts = {
       open: openCircleView,
       apply: (nodes, view, b) => applyCircleNodes(nodes, view, b, circleId),
-      valueEncoding: 'json',
+      valueEncoding: recordEncoding,
     }
     if (encryptionKey) baseOpts.encryptionKey = b4a.from(encryptionKey, 'hex')
     const base = newGuardedBase(ns, b4a.from(bootstrap, 'hex'), baseOpts)
@@ -1752,7 +1761,7 @@ const handlers = {
     // (see the note there). Read the on-disk view directly.
     const places = []
     for await (const { value } of base.view.createReadStream({ gt: 'place:', lt: 'place:~' })) {
-      if (value && !isDeleted(value)) places.push(value)
+      if (isLivePlace(value)) places.push({ ...value, name: shownText(value.name) })
     }
     return { places }
   },
@@ -1903,7 +1912,7 @@ const handlers = {
       let circleName = circleId.slice(0, 8)
       try {
         const circleRow = await base.view.get('circle')
-        if (circleRow?.value?.name) circleName = circleRow.value.name
+        circleName = shownText(circleRow?.value?.name) || circleName
       } catch {}
       try {
         for await (const { value } of base.view.createReadStream({
@@ -3517,7 +3526,7 @@ async function observePeerBattery (circleId, value) {
   try {
     const base = _circleBases.get(circleId)
     const memberRow = base && await base.view.get('member:' + value.pubkey)
-    if (memberRow?.value?.displayName) displayName = memberRow.value.displayName
+    displayName = shownText(memberRow?.value?.displayName) || displayName
   } catch (e) { console.warn('[bare] batteryAlert name lookup failed', e?.message) }
   mark('battery:alert', { peer: value.pubkey.slice(0, 8), level: value.battery, threshold: _batteryAlertThreshold })
   send({ event: 'batteryAlert:low', data: {
@@ -4432,11 +4441,12 @@ async function readCircleView (circleId, base) {
   }
   const members = []
   for await (const { key, value } of view.createReadStream({ gt: 'member:', lt: 'member:~' })) {
-    if (memberHiddenByRemoved(removedAtByPubkey.get(value?.pubkey), value?.joinedAt)) continue
-    const leftAt = leftAtByPubkey.get(value?.pubkey)
-    if (memberHiddenByLeft(leftAt, value?.joinedAt)) continue
-    if (memberHiddenByHide(hiddenAtByPubkey.get(value?.pubkey), value?.joinedAt)) continue
-    members.push({ key, value })
+    if (typeof value?.pubkey !== 'string') continue
+    if (memberHiddenByRemoved(removedAtByPubkey.get(value.pubkey), value.joinedAt)) continue
+    const leftAt = leftAtByPubkey.get(value.pubkey)
+    if (memberHiddenByLeft(leftAt, value.joinedAt)) continue
+    if (memberHiddenByHide(hiddenAtByPubkey.get(value.pubkey), value.joinedAt)) continue
+    members.push({ key, value: { ...value, displayName: shownText(value.displayName) } })
   }
   const lastSeen = {}
   for await (const { key, value } of view.createReadStream({ gt: 'lastSeen:', lt: 'lastSeen:~' })) {
@@ -4447,7 +4457,7 @@ async function readCircleView (circleId, base) {
       if (memberHiddenByLeft(leftAtByPubkey.get(pubkey), memberRow?.value?.joinedAt)) continue
       if (memberHiddenByHide(hiddenAtByPubkey.get(pubkey), memberRow?.value?.joinedAt)) continue
     }
-    lastSeen[pubkey] = value
+    if (isUsablePosition(value)) lastSeen[pubkey] = value
   }
   const presence = {}
   for await (const { key, value } of view.createReadStream({ gt: 'presence:', lt: 'presence:~' })) {
@@ -4462,7 +4472,7 @@ async function readCircleView (circleId, base) {
   }
   const places = []
   for await (const { value } of view.createReadStream({ gt: 'place:', lt: 'place:~' })) {
-    if (value && !isDeleted(value)) places.push(value)
+    if (isLivePlace(value)) places.push({ ...value, name: shownText(value.name) })
   }
   // Most recent 50 transitions, newest first. Reverse-stream the
   // ts-prefixed keys so we don't have to load the whole range. We don't
@@ -4478,12 +4488,14 @@ async function readCircleView (circleId, base) {
   // carries the new circle's invite; the member-side UI shows a "your group
   // moved" prompt for any circle the local device does NOT already hold (it
   // filters by newCircleId against circles:list). Newest first.
+  // Not on a device that was removed.
   const supersedes = []
+  const weWereRemoved = await isRemoved(view, b4a.toString(_identity.publicKey, 'hex'))
   for await (const { value } of view.createReadStream({ gt: 'supersede:', lt: 'supersede:~' })) {
-    if (value && typeof value.newCircleId === 'string' && typeof value.invite === 'string') {
+    if (!weWereRemoved && value && typeof value.newCircleId === 'string' && typeof value.invite === 'string') {
       supersedes.push({
         newCircleId: value.newCircleId,
-        name: value.name,
+        name: shownText(value.name),
         invite: value.invite,
         postedAt: typeof value.postedAt === 'number' ? value.postedAt : 0,
       })
@@ -4500,11 +4512,11 @@ async function readCircleView (circleId, base) {
   for await (const { key, value } of view.createReadStream({ gt: 'watcher:', lt: 'watcher:~' })) {
     const pubkey = key.slice('watcher:'.length)
     if (!watcherActive(value?.ts, watcherRemovedAt.get(pubkey))) continue
-    watchers.push({ pubkey, label: value.label, addedBy: value.addedBy, ts: value.ts })
+    watchers.push({ pubkey, label: shownText(value.label), addedBy: value.addedBy, ts: value.ts })
   }
   watchers.sort((a, b) => a.ts - b.ts)
   const result = {
-    circle: circleRow ? circleRow.value : null,
+    circle: circleRow?.value ? { ...circleRow.value, name: shownText(circleRow.value.name) } : null,
     members,
     lastSeen,
     presence,
@@ -4786,7 +4798,7 @@ async function emitWatcherAdded (view, circleId, row) {
       pubkey: row.pubkey,
       label: row.label,
       addedBy: row.addedBy,
-      circleName: circleRow?.value?.name || 'Circle',
+      circleName: shownText(circleRow?.value?.name) || 'Circle',
     }})
   } catch {}
 }
@@ -4814,13 +4826,12 @@ async function emitMemberJoined (view, circleId, memberValue, priorValue) {
     rememberEmitted(_emittedMemberJoinKeys, dedupKey, _EMITTED_MEMBER_MAX)
     const circleRow = await view.get('circle')
     if (circleRow?.value?.deleted) return
-    const displayName = (typeof memberValue.displayName === 'string' && memberValue.displayName.length > 0)
-      ? memberValue.displayName : pubkey.slice(0, 8)
+    const displayName = shownText(memberValue.displayName) || pubkey.slice(0, 8)
     send({ event: 'member:joined', data: {
       circleId,
       pubkey,
       displayName,
-      circleName: circleRow?.value?.name || 'Circle',
+      circleName: shownText(circleRow?.value?.name) || 'Circle',
     }})
   } catch (e) { console.warn('[bare] member:joined emit failed', e?.message) }
 }
@@ -4844,13 +4855,12 @@ async function emitMemberLeft (view, circleId, pubkey, leftTs) {
     const circleRow = await view.get('circle')
     if (circleRow?.value?.deleted) return
     const memberRow = await view.get('member:' + pubkey)
-    const displayName = (typeof memberRow?.value?.displayName === 'string' && memberRow.value.displayName.length > 0)
-      ? memberRow.value.displayName : pubkey.slice(0, 8)
+    const displayName = shownText(memberRow?.value?.displayName) || pubkey.slice(0, 8)
     send({ event: 'member:left', data: {
       circleId,
       pubkey,
       displayName,
-      circleName: circleRow?.value?.name || 'Circle',
+      circleName: shownText(circleRow?.value?.name) || 'Circle',
     }})
   } catch (e) { console.warn('[bare] member:left emit failed', e?.message) }
 }
@@ -4944,7 +4954,8 @@ async function applyCircleNodes (nodes, view, base, circleId) {
     const op = node.value
     if (!op || typeof op.type !== 'string') continue
 
-    if (op.type === 'addWriter' && typeof op.pubkey === 'string') {
+    if (op.type === 'addWriter') {
+      if (!isWriterKey(op.pubkey)) { console.warn('[bare] skipped a damaged entry'); continue }
       await base.addWriter(b4a.from(op.pubkey, 'hex'))
       // Detect "we just became a writer" so we can auto-append our
       // member row outside the apply pass. base.local.key is our local
@@ -4973,7 +4984,7 @@ async function applyCircleNodes (nodes, view, base, circleId) {
             coowners: await readCoowners(view), now: Date.now(),
             futureToleranceMs: FUTURE_TS_TOLERANCE_MS, verifySig: verifyValueWithSigner,
           })
-          mark('owner:circle-row', { accepted, by: String(op.value?.by || '').slice(0, 8) })
+          mark('owner:circle-row', { accepted, by: shownText(op.value?.by, 8) })
           if (!accepted) continue
         }
         const wasDeleted = !!existingCircle?.deleted
@@ -4990,7 +5001,7 @@ async function applyCircleNodes (nodes, view, base, circleId) {
           try {
             send({ event: 'circle:deleted', data: {
               circleId,
-              circleName: op.value?.name || 'Circle',
+              circleName: shownText(op.value?.name) || 'Circle',
               deletedAt: typeof op.value?.deletedAt === 'number' ? op.value.deletedAt : Date.now(),
             }})
           } catch (e) { console.warn('[bare] circle:deleted emit failed', e?.message) }
@@ -5036,7 +5047,7 @@ async function applyCircleNodes (nodes, view, base, circleId) {
             coowners: await readCoowners(view), now: Date.now(),
             futureToleranceMs: FUTURE_TS_TOLERANCE_MS, verifySig: verifyValueWithSigner,
           })
-          mark('owner:removed-row', { accepted, by: String(op.value?.removedBy || '').slice(0, 8) })
+          mark('owner:removed-row', { accepted, by: shownText(op.value?.removedBy, 8) })
           if (!accepted) continue
         } else if (!shouldAcceptRemovedRow({ fromHex, bootstrapHex, keyPubkey, value: op.value })) continue
         const existingRemoved = (await view.get(op.key))?.value
@@ -5057,7 +5068,7 @@ async function applyCircleNodes (nodes, view, base, circleId) {
                 const circleRow = await view.get('circle')
                 send({ event: 'circle:removed-self', data: {
                   circleId,
-                  circleName: circleRow?.value?.name || 'Circle',
+                  circleName: shownText(circleRow?.value?.name) || 'Circle',
                 }})
               }
             } catch (e) { console.warn('[bare] circle:removed-self emit failed', e?.message) }
@@ -5192,8 +5203,8 @@ async function applyCircleNodes (nodes, view, base, circleId) {
         // (deleted: true) untracks instead, so the next location:update
         // can't fire transitions against a deleted place.
         if (circleId) {
-          if (isDeleted(incoming)) untrackPlace(circleId, incoming.id)
-          else trackPlace(circleId, incoming)
+          if (isLivePlace(incoming)) trackPlace(circleId, incoming)
+          else untrackPlace(circleId, op.key.slice('place:'.length))
         }
         continue
       }
@@ -5260,8 +5271,8 @@ async function applyCircleNodes (nodes, view, base, circleId) {
                 send({ event: 'transition:applied', data: {
                   circleId,
                   transition: incoming,
-                  displayName: memberRow?.value?.displayName || incoming.pubkey.slice(0, 8),
-                  placeName: placeRow?.value?.name || 'a place',
+                  displayName: shownText(memberRow?.value?.displayName) || incoming.pubkey.slice(0, 8),
+                  placeName: shownText(placeRow?.value?.name) || 'a place',
                 }})
               }
             }
@@ -5326,7 +5337,7 @@ async function applyCircleNodes (nodes, view, base, circleId) {
                 send({ event: 'peerTrip:completed', data: {
                   circleId,
                   authorPubkey: author,
-                  displayName: memberRow?.value?.displayName || author.slice(0, 8),
+                  displayName: shownText(memberRow?.value?.displayName) || author.slice(0, 8),
                   distanceMeters: v.distanceMeters,
                   durationMs: typeof v.durationMs === 'number' ? v.durationMs : null,
                   startTs: typeof v.startTs === 'number' ? v.startTs : null,
@@ -5564,7 +5575,7 @@ async function buildCircleAutobase (circleId, bootstrapHex, encryptionKeyHex, re
   const baseOpts = {
     open: openCircleView,
     apply: (nodes, view, b) => applyCircleNodes(nodes, view, b, circleId),
-    valueEncoding: 'json',
+    valueEncoding: recordEncoding,
   }
   if (encryptionKeyHex) baseOpts.encryptionKey = b4a.from(encryptionKeyHex, 'hex')
   const base = newGuardedBase(ns, b4a.from(bootstrapHex, 'hex'), baseOpts)
@@ -6377,7 +6388,7 @@ async function handleLivePosition (circleId, value) {
   if (!value || typeof value.pubkey !== 'string') return
   const ourKey = b4a.toString(_identity.publicKey, 'hex')
   if (value.pubkey === ourKey) return
-  if (!verifyValue(value)) return
+  if (!verifyValue(value) || !isUsablePosition(value)) return
   const base = _circleBases.get(circleId)
   if (!base) return
   const member = await base.view.get('member:' + value.pubkey).catch(() => null)
@@ -6736,7 +6747,7 @@ async function healSelfLastKnownTip (circleId) {
 // observability mark cannot drift apart between them.
 function cacheLastKnownTip (circleId, pubkey, tip) {
   const cache = _lastKnownCache.get(circleId)
-  if (!cache) return
+  if (!cache || !isUsablePosition(tip)) return
   const cur = cache.get(pubkey)
   if (cur && typeof cur.ts === 'number' && typeof tip.ts === 'number' && tip.ts <= cur.ts) return
   cache.set(pubkey, tip)
@@ -8043,6 +8054,11 @@ async function postSupersede (oldCircleId, newCircleId) {
   // Neither owner nor an eligible co-owner: nothing to post. A benign no-op
   // rather than an error.
   if (ownerKey !== ourKeyHex && !coownerPost) return { ok: false, reason: rowTimedOut ? 'circle_unreadable' : 'not_owner' }
+  // Once anyone was removed from the old circle nothing is posted: the owner
+  // sends the new invite to the people they want.
+  const { value: removed } = await withTimeout(someoneWasRemoved(base.view), READ_TIMEOUT_MS)
+  if (removed === undefined) return { ok: false, reason: 'circle_unreadable' }
+  if (removed) return { ok: false, reason: 'someone_removed' }
   if (!base.writable) return { ok: false, reason: 'not_writable' }
 
   // Build the new circle's invite from its persisted joined record (same fields
@@ -8171,7 +8187,7 @@ async function readCircleConfigForExport (circleId) {
   const drain = (async () => {
     const out = []
     for await (const { value } of base.view.createReadStream({ gt: 'place:', lt: 'place:~' })) {
-      if (value && !isDeleted(value)) {
+      if (isLivePlace(value)) {
         out.push({ name: value.name, lat: value.lat, lon: value.lon, radiusMeters: value.radiusMeters, ...(value.type ? { type: value.type } : {}) })
       }
     }
@@ -8704,7 +8720,7 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   for (const [circleId, base] of _circleBases) {
     try {
       for await (const { value } of base.view.createReadStream({ gt: 'place:', lt: 'place:~' })) {
-        if (value && !isDeleted(value)) {
+        if (isLivePlace(value)) {
           trackPlace(circleId, value)
           await restorePersistedClassification(circleId, value.id)
         }
