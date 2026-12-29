@@ -3,7 +3,7 @@ const fs = require('fs')
 const path = require('path')
 const b4a = require('b4a')
 const Corestore = require('corestore')
-const { openSelfCore, openPeerCore, appendFix, readTip } = require('../src/memberLastKnown')
+const { openSelfCore, openPeerCore, selfCoreBroken, appendFix, readTip } = require('../src/memberLastKnown')
 
 // Proposal 2026-06-04-lastseen-ephemeral slice 2: per-member last-known core.
 // Bounded storage (append latest + clear old) and cross-store encrypted
@@ -84,4 +84,21 @@ test('openPeerCore without the enc key cannot decrypt the tip (privacy boundary)
 
   s1.destroy(); s2.destroy()
   await a.store.close(); await b.store.close()
+})
+
+test('selfCoreBroken: a peer holds more than we do, or the core is closed', async () => {
+  const { store } = tmpStore()
+  const core = openSelfCore(store, 'c', ENC)
+  await appendFix(core, { ts: 1 })
+  expect(selfCoreBroken(core)).toBe(false)
+  const as = (peers) => ({ length: 3, fork: 0, closing: null, closed: false, peers })
+  expect(selfCoreBroken(as([{ remoteFork: 0, remoteLength: 3 }]))).toBe(false)
+  expect(selfCoreBroken(as([{ remoteFork: 0, remoteLength: 8 }]))).toBe(true)
+  await core.close()
+  expect(selfCoreBroken(core)).toBe(true)
+  // A replacement is a different core.
+  const next = openSelfCore(store, 'c', ENC, 'self:1')
+  await next.ready()
+  expect(b4a.equals(next.key, core.key)).toBe(false)
+  await store.close()
 })

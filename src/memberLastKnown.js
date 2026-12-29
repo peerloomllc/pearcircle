@@ -20,8 +20,9 @@ const b4a = require('b4a')
 // dedicated namespace so it is stable across Autobase rebuilds (circle:repair
 // changes the autobase namespace but must not orphan this core). Encrypted with
 // the circle enc key when present.
-function openSelfCore (store, circleId, encryptionKeyHex) {
-  const opts = { name: 'self' }
+// `name` is set once a broken core has been replaced (selfCoreBroken).
+function openSelfCore (store, circleId, encryptionKeyHex, name = 'self') {
+  const opts = { name }
   if (encryptionKeyHex) opts.encryptionKey = b4a.from(encryptionKeyHex, 'hex')
   return store.namespace('lastknown:' + circleId).get(opts)
 }
@@ -33,6 +34,13 @@ function openPeerCore (store, coreKeyHex, encryptionKeyHex) {
   const opts = { key: b4a.from(coreKeyHex, 'hex') }
   if (encryptionKeyHex) opts.encryptionKey = b4a.from(encryptionKeyHex, 'hex')
   return store.get(opts)
+}
+
+// Our own core can no longer be written: a peer holds more of it than we do (we
+// lost entries in a crash), or it forked and Hypercore closed it.
+function selfCoreBroken (core) {
+  if (core.closing || core.closed) return true
+  return core.peers.some((p) => p.remoteFork === core.fork && p.remoteLength > core.length)
 }
 
 // Append the latest signed fix, then clear all earlier blocks so stored DATA
@@ -110,4 +118,4 @@ async function readTipUnencrypted (store, coreKeyHex) {
   }
 }
 
-module.exports = { openSelfCore, openPeerCore, appendFix, readTip, readTipDetailed, readTipUnencrypted }
+module.exports = { openSelfCore, openPeerCore, selfCoreBroken, appendFix, readTip, readTipDetailed, readTipUnencrypted }
