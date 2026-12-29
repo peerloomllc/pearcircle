@@ -93,6 +93,8 @@ const { nextEmittedMode, MODE_BOOT_GRACE_MS } = require('./lib/locationMode')
 const { padTripStartTs, tripApplyDecision, shouldReplicateTrip, mergeTripStreams, sharedTripValue } = require('./lib/tripWire')
 const { TRIP_RETENTION_MS, MAX_TRIPS_PER_MEMBER, tripIsExpired } = require('./lib/tripRetention')
 const { TRANSITION_RETENTION_MS, transitionIsExpired } = require('./lib/transitionRetention')
+const { addPause, touchesPause } = require('./lib/sharingPauses')
+const { findCircleLogs, eraseLogs } = require('./lib/circleErase')
 const { RELAY_PUBLIC_KEY, relayThroughFor, relayingDht, lastDirectFailure, relayDialCount } = require('./lib/relay')
 const { createLookAgain } = require('./lib/lookAgain')
 
@@ -160,7 +162,7 @@ function reshipTrace () {
 // every cold start, which would erase exactly the cross-restart history the
 // durability question needs (did the worklet die mid-drive?). Lines are queued
 // and shipped to the shell as `trips:trace`, which APPENDS them to
-// FileSystem.documentDirectory/trips.log. Per-fix lines are throttled so they
+// FileSystem.documentDirectory/pearcircle/trips.log. Per-fix lines are throttled so they
 // can't flood IPC in tracking mode (fixes can arrive several times a second);
 // lifecycle events (mode / phase / finalize / discard / replicate) pass
 // flushNow=true and ship immediately, and backgrounding flushes before iOS can
@@ -1423,6 +1425,8 @@ const handlers = {
 
     const { circleId, name, circleKey, bootstrap, inviterPublicKey, encryptionKey } = parsed
 
+    if (await _localDb.get('erase:' + circleId)) throw new Error('This circle is still being erased from this phone. Close the app, open it again and try once more.')
+
     // Idempotent: if we already have a record (owner or member), return it
     // unchanged. The owner re-scanning their own invite must not be demoted
     // to 'member', and a member re-scanning the same invite is a no-op.
@@ -1550,7 +1554,11 @@ const handlers = {
       joinedAt,
     }
     if (encryptionKey) record.encryptionKey = encryptionKey
-    if (rebuildGen) record.rebuildGen = rebuildGen
+    if (rebuildGen) {
+      record.rebuildGen = rebuildGen
+      // The same goes for our last-known position.
+      await _localDb.put('lastknownSelfName:' + circleId, 'self:' + rebuildGen)
+    }
     await _localDb.put('circles:joined:' + circleId, record)
 
     // Auto-follow: push the updated bundle to followed seeders so the
@@ -2920,7 +2928,7 @@ const handlers = {
       gt: 'trips:' + ourKey + ':',
       lt: 'trips:' + ourKey + ':~',
     })) {
-      if (value) trips.push(value)
+      if (value && !tripIsExpired(value, Date.now())) trips.push(value)
     }
     return { trips }
   },
@@ -2947,7 +2955,7 @@ const handlers = {
         gt: 'trips:' + pubkey + ':',
         lt: 'trips:' + pubkey + ':~',
       })) {
-        if (value) localTrips.push(value)
+        if (value && !tripIsExpired(value, Date.now())) localTrips.push(value)
       }
     }
     mark('trips:listFor:local-done', { count: localTrips.length })
@@ -2963,7 +2971,8 @@ const handlers = {
           gt: 'trip:' + pubkey + ':',
           lt: 'trip:' + pubkey + ':~',
         })) {
-          if (value) list.push(value)
+          // A deleted row still hides its copy in another circle.
+          if (value && (value.deleted === true || !tripIsExpired(value, Date.now()))) list.push(value)
         }
         return list
       })()
@@ -2998,7 +3007,7 @@ const handlers = {
       gt: 'trip:' + pubkey + ':',
       lt: 'trip:' + pubkey + ':~',
     })) {
-      if (value && value.deleted !== true) trips.push(value)
+      if (value && value.deleted !== true && !tripIsExpired(value, Date.now())) trips.push(value)
     }
     return { trips }
   },
@@ -3120,18 +3129,14 @@ const handlers = {
 }
 
 // Worklet-side trip retention sweep (proposal 2026-05-10 follow-up).
-// Drops trip records older than TRIP_RETENTION_MS from both surfaces:
-//   - Local Hyperbee trips:{pubkey}:{ts}     (self-only by design)
-//   - Per-circle autobase trip:{pubkey}:{padded} view (all members)
-// View deletes are local-only (Hyperbee on top of the autobase log);
-// they don't replicate, so each peer prunes its own copy independently.
-// Re-replication of expired records is blocked by the apply-branch
-// filter so the bound holds across reboots. Returns counts for logging.
+// Drops our own trips older than TRIP_RETENTION_MS from the local Hyperbee
+// (trips:{pubkey}:{ts}). A circle's view can only be changed by its apply pass,
+// so expired trips stay stored there and are left out when read (trips:listFor).
+// Returns counts for logging.
 async function pruneOldTrips () {
-  if (!_initialized || !_localDb) return { localDeleted: 0, viewDeleted: 0 }
+  if (!_initialized || !_localDb) return { localDeleted: 0 }
   const now = Date.now()
   let localDeleted = 0
-  let viewDeleted = 0
   try {
     const toDelete = []
     for await (const { key, value } of _localDb.createReadStream({
@@ -3144,54 +3149,7 @@ async function pruneOldTrips () {
       try { await _localDb.del(k); localDeleted++ } catch {}
     }
   } catch (e) { console.warn('[bare] pruneOldTrips local scan failed', e?.message) }
-  for (const [, base] of _circleBases) {
-    try {
-      const toDelete = []
-      for await (const { key, value } of base.view.createReadStream({
-        gt: 'trip:',
-        lt: 'trip:~',
-      })) {
-        if (tripIsExpired(value, now)) toDelete.push(key)
-      }
-      for (const k of toDelete) {
-        try { await base.view.del(k); viewDeleted++ } catch {}
-      }
-      // No invalidateCircleView: `trip:` keys aren't part of the cached
-      // snapshot view (only `transition:` is); trips reach the UI via trips:list.
-    } catch (e) { console.warn('[bare] pruneOldTrips view scan failed', e?.message) }
-  }
-  return { localDeleted, viewDeleted }
-}
-
-// Worklet-side transition retention sweep (storage audit 2026-06-22).
-// Drops transition records older than TRANSITION_RETENTION_MS from each
-// per-circle autobase transition:{ts}:{pubkey}:{placeId} view. Unlike
-// trips there is no local Hyperbee copy — transitions live only in the
-// per-circle autobase view. View deletes are local-only and don't
-// replicate, so each peer prunes its own copy; the apply-branch filter
-// keeps the bound across reboots. Returns a count for logging.
-async function pruneOldTransitions () {
-  if (!_initialized) return { viewDeleted: 0 }
-  const now = Date.now()
-  let viewDeleted = 0
-  for (const [circleId, base] of _circleBases) {
-    try {
-      const toDelete = []
-      for await (const { key, value } of base.view.createReadStream({
-        gt: 'transition:',
-        lt: 'transition:~',
-      })) {
-        if (transitionIsExpired(value, now)) toDelete.push(key)
-      }
-      for (const k of toDelete) {
-        try { await base.view.del(k); viewDeleted++ } catch {}
-      }
-      // Transitions are in the cached snapshot view; drop it so the next poll
-      // reflects the prune (storage/sync audit 2026-06-22).
-      if (toDelete.length) invalidateCircleView(circleId)
-    } catch (e) { console.warn('[bare] pruneOldTransitions view scan failed', e?.message) }
-  }
-  return { viewDeleted }
+  return { localDeleted }
 }
 
 // Replicate a freshly-completed trip to every per-circle autobase
@@ -3398,6 +3356,7 @@ async function replicateTripToOptedInCircles (ourKey, trip) {
     const locOn = getCircleSharing(circleId).enabled
     const row = await _localDb.get('trips:sharing:' + circleId)
     const shareOn = shouldReplicateTrip(row)
+    if (touchesPause((await _localDb.get('pauses:' + circleId))?.value, trip)) { mark('trip:replicate-skip', { circleId: circleId.slice(0, 8), reason: 'paused' }); traceTrip('replicate-skip', { circle: circleId.slice(0, 8), reason: 'paused' }, true); continue }
     if (!locOn || !shareOn) { mark('trip:replicate-skip', { circleId: circleId.slice(0, 8), locOn, shareOn }); traceTrip('replicate-skip', { circle: circleId.slice(0, 8), reason: !locOn ? 'loc-off' : 'share-off' }, true); continue }
     const ok = await safeAppend(base, { type: 'put', key, value: signedValue }, 'trip')
     if (ok) { replicated++; instrumentTripUpload(base, circleId); traceTrip('replicate-append', { circle: circleId.slice(0, 8) }, true) }
@@ -3575,7 +3534,12 @@ function firstPauseEnd () {
 }
 
 async function persistCircleSharing (circleId, enabled, expiresAt) {
+  const paused = (await _localDb.get('sharing:' + circleId).catch(() => null))?.value
   if (enabled) {
+    if (typeof paused?.setAt === 'number') {
+      const past = (await _localDb.get('pauses:' + circleId))?.value
+      await _localDb.put('pauses:' + circleId, addPause(past, paused.setAt, Date.now()))
+    }
     // Resume: drop the explicit row so default-on (absent) wins. Keeps
     // the local DB tidy and means cross-version reads always agree.
     _circleSharing.delete(circleId)
@@ -3589,7 +3553,7 @@ async function persistCircleSharing (circleId, enabled, expiresAt) {
   await _localDb.put('sharing:' + circleId, {
     enabled: false,
     expiresAt,
-    setAt: Date.now(),
+    setAt: paused?.setAt ?? Date.now(), // a changed end time does not restart the pause
     v: 1,
   })
 }
@@ -4383,11 +4347,11 @@ async function checkPlaceTransitions (lat, lon, accuracy, ts, battery = null, is
 // Cache of the expensive view-derived part of a snapshot: the range scans over
 // circle/left/removed/member/lastSeen/presence/place/transition/supersede keys.
 // circles:getAll polls snapshotCircle every ~3s, and the view only changes when
-// the autobase apply pass (or a prune sweep) mutates it -- so we rebuild this
+// the autobase apply pass mutates it -- so we rebuild this
 // part only when the view is dirty and re-overlay the cheap live/runtime state
 // on every read. Keyed by circleId; the stored base ref guards a repair/rebuild
 // swap (storage/sync audit 2026-06-22). Entries are dropped by
-// invalidateCircleView from applyCircleNodes + pruneOldTrips/Transitions.
+// invalidateCircleView from applyCircleNodes.
 const _viewSnapshotCache = new Map() // circleId → { base, gen, view: {...} }
 // Monotonic per-circle mutation counter. The worklet is single-threaded but
 // readCircleView awaits between range scans, so an apply / prune can interleave
@@ -4482,7 +4446,7 @@ async function readCircleView (circleId, base) {
   for await (const { value } of view.createReadStream({
     gt: 'transition:', lt: 'transition:~', reverse: true, limit: 50,
   })) {
-    if (value) transitions.push(value)
+    if (value && !transitionIsExpired(value, Date.now())) transitions.push(value)
   }
   // Owner-signed migration nudges (proposal 2026-06-17 slice 3). Each record
   // carries the new circle's invite; the member-side UI shows a "your group
@@ -4645,7 +4609,7 @@ function rollbackJoinTopic (circleId, circleKey) {
 
 // Local teardown for a circle (proposal amendment 2026-05-07): leave the
 // swarm topic, close the autobase, drop in-memory geofence + peer state,
-// remove the local `circles:joined` record. Used by both `circle:delete`
+// remove the local `circles:joined` record, erase the circle's logs. Used by both `circle:delete`
 // (owner) and `circle:leave` (member) after the on-wire write has been
 // appended and given a brief replication window. Idempotent — repeated
 // calls on an already-cleaned-up circle are no-ops.
@@ -4668,6 +4632,7 @@ async function tearDownCircleLocally (circleId) {
     } catch (e) { console.warn('[bare] swarm leave failed', e?.message) }
   }
   const base = _circleBases.get(circleId)
+  const logs = await circleLogs(circleId, record?.value, base)
   if (base) {
     try { await base.close() } catch (e) { console.warn('[bare] base close failed', e?.message) }
     _circleBases.delete(circleId)
@@ -4735,7 +4700,54 @@ async function tearDownCircleLocally (circleId) {
   if (sharingEntry?.expiryTimer) clearTimeout(sharingEntry.expiryTimer)
   _circleSharing.delete(circleId)
   await _localDb.del('sharing:' + circleId).catch(() => {})
+  await _localDb.del('trips:sharing:' + circleId).catch(() => {})
+  await _localDb.del('pauses:' + circleId).catch(() => {})
+  await _localDb.del('lastknownSelfName:' + circleId).catch(() => {})
+  // Saved first, so the next start finishes it if the app stops halfway.
+  if (logs.length) await _localDb.put('erase:' + circleId, logs)
   await _localDb.del('circles:joined:' + circleId).catch(() => {})
+  await eraseLeftCircle(circleId, logs)
+}
+
+// The logs this phone keeps of a circle. None if another joined circle uses the
+// same Autobase, which must keep its logs.
+async function circleLogs (circleId, record, base) {
+  if (!record?.bootstrap) return []
+  for await (const { value } of _localDb.createReadStream({ gt: 'circles:joined:', lt: 'circles:joined:~' })) {
+    if (value?.circleId !== circleId && value?.bootstrap === record.bootstrap) return []
+  }
+  // Bounded, as a damaged circle can hang a read. The keys read by then count.
+  const keys = [...(_lastKnownPeerCores.get(circleId)?.values() ?? [])].map((c) => c.key)
+  if (base) {
+    await withTimeout((async () => {
+      for await (const { key } of base.system.list()) keys.push(key)
+      for await (const { value } of base.view.createReadStream({ gt: 'lastknownCore:', lt: 'lastknownCore:~' })) {
+        if (isWriterKey(value?.coreKey)) keys.push(value.coreKey)
+      }
+    })(), READ_TIMEOUT_MS)
+  }
+  const { value: logs, error } = await withTimeout(findCircleLogs(_store, {
+    bootstrap: record.bootstrap,
+    encryptionKey: record.encryptionKey,
+    keys: [...keys],
+    namespaces: [circleNamespaceKey(circleId, record.rebuildGen), 'lastknown:' + circleId],
+  }), READ_TIMEOUT_MS)
+  // All or nothing: a circle with half of its logs cannot be joined again.
+  if (!logs) mark('circle:erase:skipped', { circleId: circleId.slice(0, 8), err: error?.message ?? 'timeout' })
+  return logs ?? []
+}
+
+// The `erase:` row goes once every log is gone. Until then circle:join refuses
+// this circle, and the next start tries again.
+async function eraseLeftCircle (circleId, logs) {
+  if (!logs.length) return
+  const work = eraseLogs(_store, logs).then(async (erased) => {
+    await _localDb.del('erase:' + circleId)
+    mark('circle:erased', { circleId: circleId.slice(0, 8), erased })
+    compactStore('circle-erased')
+  })
+  const { error, timedOut } = await withTimeout(work, READ_TIMEOUT_MS)
+  if (error || timedOut) mark('circle:erase:unfinished', { circleId: circleId.slice(0, 8), err: error?.message ?? 'timeout' })
 }
 
 // Autobase hooks. The view is a Hyperbee on a sub-core named 'view'; apply
@@ -5231,9 +5243,8 @@ async function applyCircleNodes (nodes, view, base, circleId) {
         if (keyPubkey !== incoming.pubkey) continue
         if (keyPlaceId !== incoming.placeId) continue
         // Retention gate: don't store transitions older than the 90-day
-        // window. A late-syncing peer's stale transition log would
-        // otherwise blow back the bound that pruneOldTransitions() just
-        // freed. transitionIsExpired tolerates malformed ts (keeps them).
+        // window, from a late-syncing peer. transitionIsExpired tolerates
+        // malformed ts (keeps them).
         // Expired transitions are always well past TRANSITION_FRESHNESS_MS
         // so no notification would have fired anyway.
         if (transitionIsExpired(incoming, Date.now())) continue
@@ -5294,10 +5305,8 @@ async function applyCircleNodes (nodes, view, base, circleId) {
         const existing = await view.get(op.key)
         if (tripApplyDecision(op.key, op.value, existing, verifyValue) === 'accept') {
           // Retention gate: don't store trip records older than the
-          // 14-day window. A late-syncing peer's stale trip log would
-          // otherwise blow back the bound that pruneOldTrips() just
-          // freed. tripIsExpired tolerates malformed records (keeps
-          // them) so a missing endTs doesn't silently drop data.
+          // 7-day window, from a late-syncing peer. tripIsExpired tolerates
+          // malformed records (keeps them) so a missing endTs doesn't silently drop data.
           if (tripIsExpired(op.value, Date.now())) continue
           await view.put(op.key, op.value)
           try {
@@ -8315,7 +8324,15 @@ function startStoreCompactTimer () {
   _storeCompactTimer = setInterval(() => { compactStore('interval') }, STORE_COMPACT_INTERVAL_MS)
 }
 
-async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
+// Rename the store folder. Copied from peerloom-core (src/engine.js).
+function setAside (dir) {
+  const fs = typeof Bare === 'undefined' ? require('fs') : require('bare-fs')
+  let to = dir + '-copied'
+  for (let n = 2; fs.existsSync(to); n++) to = dir + '-copied-' + n
+  fs.renameSync(dir, to)
+}
+
+async function init ({ dataDir, mode, version, label, startOver } = {}, attempt = 0) {
   if (mode === 'watch') {
     _watchMode = true
     const l = normalizeWatcherLabel(label)
@@ -8372,7 +8389,14 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
     }
     if (e?.message?.includes('lock') && attempt < 20) {
       await new Promise(r => setTimeout(r, 1000))
-      return init({ dataDir, mode }, attempt + 1)
+      return init({ dataDir, mode, startOver }, attempt + 1)
+    }
+    // The data was copied from another phone, and the person chose to start on
+    // this one. The copy is set aside, never deleted.
+    if (e?.code === 'DEVICE_FILE' && startOver) {
+      await _store.close().catch(() => {})
+      setAside(dataDir + '/pearcircle/store')
+      return init({ dataDir, mode }, attempt)
     }
     throw e
   }
@@ -8394,6 +8418,11 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   await localCore.ready()
   _localDb = new Hyperbee(localCore, { keyEncoding: 'utf-8', valueEncoding: 'json' })
   await _localDb.ready()
+
+  // Circles whose erasing the app did not finish, before anything opens a log.
+  for await (const { key, value } of _localDb.createReadStream({ gt: 'erase:', lt: 'erase:~' })) {
+    await eraseLeftCircle(key.slice('erase:'.length), value)
+  }
 
   // Seed-mode branch (proposal 2026-05-19-blind-seeder-peers slices 2 + 3c).
   // Load (or generate) the seeder identity, stand up Hyperswarm wired to
@@ -8855,7 +8884,7 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   // anything that aged past the cutoff while the worklet was down,
   // then on a 6h cadence. Fire-and-forget; failures are logged inside
   // pruneOldTrips and never block the boot path. Cheap (read-stream
-  // + a handful of deletes per circle) so a fixed cadence beats
+  // + a handful of deletes) so a fixed cadence beats
   // anything cleverer.
   const TRIP_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000
   pruneOldTrips().then((r) => mark('trip:prune:boot', r))
@@ -8863,14 +8892,6 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   setInterval(() => {
     pruneOldTrips().then((r) => mark('trip:prune:interval', r))
       .catch((e) => console.warn('[bare] pruneOldTrips interval failed', e?.message))
-  }, TRIP_PRUNE_INTERVAL_MS)
-  // Transition retention sweep, same boot + 6h-cadence shape as trips
-  // (storage audit 2026-06-22). Equally cheap and never blocks boot.
-  pruneOldTransitions().then((r) => mark('transition:prune:boot', r))
-    .catch((e) => console.warn('[bare] pruneOldTransitions boot failed', e?.message))
-  setInterval(() => {
-    pruneOldTransitions().then((r) => mark('transition:prune:interval', r))
-      .catch((e) => console.warn('[bare] pruneOldTransitions interval failed', e?.message))
   }, TRIP_PRUNE_INTERVAL_MS)
   // Reconcile iOS CLCircularRegion state once init completes. Even
   // when zero places exist, this clears any stale OS-side regions
@@ -8880,7 +8901,7 @@ async function init ({ dataDir, mode, version, label } = {}, attempt = 0) {
   schedulePushRegionsToShell()
   // Phase-4 device verification side-channel: ship the buffered
   // cold-start trace to the shell so it can write it to
-  // FileSystem.documentDirectory/coldstart.log. On a real iPhone the
+  // FileSystem.documentDirectory/pearcircle/coldstart.log. On a real iPhone the
   // os_log stream isn't reachable from a remote shell without root,
   // and bare-fs writes inside the worklet didn't materialize a file
   // (suspected bare-fs/iOS sandbox interaction). The shell-side
@@ -8922,7 +8943,7 @@ _ipcRead.on('data', async (chunk) => {
         await init(msg.args ?? {})
         send({ id: msg.id, result: { ok: true } })
       } catch (err) {
-        send({ id: msg.id, error: err?.message ?? String(err) })
+        send({ id: msg.id, error: err?.message ?? String(err), code: err?.code })
       }
       continue
     }

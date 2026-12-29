@@ -641,6 +641,10 @@ function ensureLocationListener() {
 
 let _workletReady = false
 let _nativeHandlersRegistered = false
+// The store was copied from another phone, so the worklet will not open it. The
+// UI shows a page about it until the person starts over (shell:startOver).
+let _dataCopied = false
+let _startOver = false
 
 function onEvent(event: string, fn: (data: any) => void) {
   const handlers = _eventHandlers.get(event) ?? []
@@ -691,7 +695,7 @@ function call(method: string, args: any = {}): Promise<any> {
     // Carry a thrown worklet error through as { error } instead of dropping it,
     // so the WebView can show the real reason (e.g. an invite/circle mismatch)
     // rather than a generic message. Proposal 2026-06-11 follow-up.
-    _pending.set(id, (msg) => resolve(msg.error != null ? { ok: false, error: msg.error } : msg.result))
+    _pending.set(id, (msg) => resolve(msg.error != null ? { ok: false, error: msg.error, code: msg.code } : msg.result))
     try {
       sendToWorklet({ id, method, args })
     } catch (e: any) {
@@ -742,6 +746,11 @@ async function loadAutoBackupCfg(): Promise<AutoBackupCfg> {
 }
 async function saveAutoBackupCfg(cfg: AutoBackupCfg) {
   await AsyncStorage.setItem(AUTO_BACKUP_CFG_KEY, JSON.stringify(cfg))
+}
+async function turnOffAutoBackup() {
+  await SecureStore.deleteItemAsync(BACKUP_KEY_SECURE).catch(() => {})
+  const cfg = await loadAutoBackupCfg()
+  await saveAutoBackupCfg({ ...cfg, enabled: false, dirUri: null, bookmark: null, lastFingerprint: null, lastError: null })
 }
 
 // Overwrite pearcircle-backup.json in the granted folder, creating it once.
@@ -843,8 +852,13 @@ async function startWorklet() {
     // prefix so the path is a plain POSIX path Bare can open directly.
     const docDir = FileSystem.documentDirectory!
     const dataDir = docDir.replace(/^file:\/\//, '').replace(/\/$/, '')
-    const initRes = await call('init', { dataDir })
-    if (initRes?.ok === false) throw new Error(initRes.error || 'worklet init failed')
+    const initRes = await call('init', { dataDir, startOver: _startOver })
+    if (initRes?.ok === false) {
+      _dataCopied = initRes.code === 'DEVICE_FILE'
+      if (_dataCopied) emitEvent('data:copied', {})
+      throw new Error(initRes.error || 'worklet init failed')
+    }
+    _dataCopied = false
     _workletReady = true
     // Drain region events that fired before init finished (cold-start from a
     // force-quit + boundary cross). Replay in FIFO order after init so the
@@ -1083,12 +1097,13 @@ async function loadUiHtml(): Promise<string> {
 }
 
 function isInviteUrl(url: string) {
+  // The values can be behind "?" or "#" (parseInvite reads both).
   // Tolerate an optional trailing slash before the query - app share links emit
   // ".../circle/join/?circle=...". Without this, a tapped real invite link is
   // silently dropped (no deeplink:invite event, no Join sheet) and the user just
   // lands on the map. Mirrors parseInvite's stripPathTrailingSlash. The worklet
   // re-normalizes on parse, so the slashed URL flows through fine.
-  return /^(pear:\/\/pearcircle\/join|https:\/\/peerloomllc\.com\/circle\/join)\/?\?/.test(url)
+  return /^(pear:\/\/pearcircle\/join|https:\/\/peerloomllc\.com\/circle\/join)\/?[?#]/.test(url)
 }
 
 export default function Index() {
@@ -1137,6 +1152,8 @@ export default function Index() {
     // worklet handlers and starts the worklet; safe if the headless boot
     // task already started it (the start lock returns the same promise).
     ensureBackendStarted().catch((e: any) => console.warn('backend start failed', e))
+    // Both logs are in the pearcircle folder now, which stays out of backups.
+    for (const old of ['coldstart.log', 'trips.log']) FileSystem.deleteAsync(FileSystem.documentDirectory + old, { idempotent: true }).catch(() => {})
     loadUiHtml().then((h) => { shellMark('ui:html-ready'); setHtml(h) }).catch((e) => console.warn('UI bundle load failed', e)).finally(() => _uiHtmlSettled())
 
     const sub = AppState.addEventListener('change', (s) => {
@@ -1239,7 +1256,7 @@ export default function Index() {
           const lines = Array.isArray(data?.lines) ? data.lines : []
           const shellLine = '[coldstart shell+' + (Date.now() - _shellT0) + 'ms] coldstart:trace-received'
           const body = lines.join('\n') + '\n' + shellLine + '\n'
-          const path = FileSystem.documentDirectory + 'coldstart.log'
+          const path = FileSystem.documentDirectory + 'pearcircle/coldstart.log'
           await FileSystem.writeAsStringAsync(path, body)
         } catch (e: any) {
           console.warn('coldstart trace write failed', e?.message)
@@ -1258,7 +1275,7 @@ export default function Index() {
           lines.push(ln)
         }
         _tripsWriteChain = _tripsWriteChain.then(async () => {
-          const path = FileSystem.documentDirectory + 'trips.log'
+          const path = FileSystem.documentDirectory + 'pearcircle/trips.log'
           const TRIPS_LOG_CAP = 262144 // 256 KiB
           let existing = ''
           try {
@@ -1487,6 +1504,30 @@ export default function Index() {
       }
       return
     }
+    if (msg.method === 'shell:data:copied') {
+      respond(msg.id, { copied: _dataCopied })
+      return
+    }
+    if (msg.method === 'shell:startOver') {
+      // Start as a new account on this phone. init sets the copied store aside.
+      // With `reload` the page starts again too.
+      try {
+        if (_dataCopied) {
+          // The new, empty account must not replace the backup file of the old one.
+          await turnOffAutoBackup()
+          _startOver = true
+          try { await ensureBackendStarted() } finally { _startOver = false }
+        }
+        respond(msg.id, { ok: true })
+        if (msg.args?.reload) {
+          webViewLoaded.current = false
+          setWebViewKey((k) => k + 1)
+        }
+      } catch (err: any) {
+        respond(msg.id, { ok: false, error: err?.message ?? String(err) })
+      }
+      return
+    }
     if (msg.method === 'shell:backup:status') {
       const cfg = await loadAutoBackupCfg()
       const hasKey = !!(await SecureStore.getItemAsync(BACKUP_KEY_SECURE).catch(() => null))
@@ -1542,9 +1583,7 @@ export default function Index() {
       return
     }
     if (msg.method === 'shell:backup:auto:disable') {
-      await SecureStore.deleteItemAsync(BACKUP_KEY_SECURE).catch(() => {})
-      const cfg = await loadAutoBackupCfg()
-      await saveAutoBackupCfg({ ...cfg, enabled: false, dirUri: null, bookmark: null, lastFingerprint: null, lastError: null })
+      await turnOffAutoBackup()
       respond(msg.id, { ok: true })
       return
     }

@@ -11,19 +11,13 @@
 // week or two, and the storage savings on the per-circle autobase
 // view (which holds every peer's trips, not just self) are large.
 //
-// Trip records older than TRIP_RETENTION_MS are dropped at two points:
-//   1. Apply-branch filter in src/bare.js — newly-replicated trip:*
+// Trip records older than TRIP_RETENTION_MS are left out at three points:
+//   1. Apply-branch filter in src/bare.js: newly-replicated trip:*
 //      records with stale endTs are never view.put. Bounds growth from
 //      late-syncing peers.
-//   2. Periodic sweep — scans local Hyperbee trips:* and each per-
-//      circle autobase view trip:* and view.del expired records.
-//      Catches anything already stored before this lands.
-//
-// Soft-delete tombstones (op.value.deleted === true from the user-driven
-// trips:delete path) are pruned by the same rule: once the tombstone is
-// older than the retention window the underlying trip is too, and a
-// re-replication from a 91-day-stale peer would be filtered by rule 1
-// anyway.
+//   2. Reading: the trips:list handlers skip expired trips. They stay
+//      stored in a circle, as only its apply pass can change the view.
+//   3. Periodic sweep: deletes expired trips:* from the local Hyperbee.
 
 // 7 days (was 14, 2026-07-01 product decision). Most trip review happens
 // within the past week; a shorter window keeps the per-circle autobase view
