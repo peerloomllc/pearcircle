@@ -17,6 +17,9 @@ runtime and the native addons, so nothing else needs installing.
 | macOS | `bash watch-desktop/scripts/build-macos.sh 0.1.0` | `PearCircleWatcher-0.1.0-arm64.dmg` |
 
 - **Linux arm64** is cross-built and has not been run on arm64 hardware.
+- **NixOS** (x86_64): `nix run github:peerloomllc/pearcircle`, or add this repo as a
+  flake input and install `packages.x86_64-linux.pearcircle-watch`. It installs the
+  released .deb. `scripts/release.sh` updates its version and hash.
 - **Windows** needs `makensis` (Fedora: `dnf install mingw32-nsis`). The
   installer asks "just me" (no admin rights, defaults to
   `%LOCALAPPDATA%\Programs`) or "everyone on this PC" (admin prompt, defaults

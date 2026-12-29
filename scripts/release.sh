@@ -941,6 +941,19 @@ if [ -n "$WATCHER_PID" ]; then
     echo "    - $(basename "$_f")  ($(du -sh "$_f" | cut -f1))"
   done
   [ ${#WATCHER_ARTIFACTS[@]} -gt 0 ] || echo "    No watcher installers built; the previous ones will be carried forward."
+
+  # The NixOS package (used by flake.nix) installs the released .deb, so it takes
+  # this version and the .deb's hash in Nix's SRI form. Committed with the bumps.
+  _NIX_PKG=watch-desktop/nixos/pearcircle-watch.nix
+  _NIX_DEB="$_WD/pearcircle-watch_${_WV}_amd64.deb"
+  if [ -f "$_NIX_PKG" ] && [ -f "$_NIX_DEB" ]; then
+    _nix_hash="sha256-$(cut -d' ' -f1 < "${_NIX_DEB}.sha256" | xxd -r -p | base64 -w0)"
+    sed -i -E \
+      -e "s|^(  version = )\"[^\"]*\";|\1\"$_WV\";|" \
+      -e "s|^(    hash = )\"sha256-[^\"]*\";|\1\"$_nix_hash\";|" \
+      "$_NIX_PKG"
+    echo "    nix     $_nix_hash  $_NIX_PKG"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -1011,6 +1024,7 @@ _bump_paths=(
   app.json
   whats-new.json
   "${XCODE_PROJECT:-ios/PearCircle.xcodeproj/project.pbxproj}"
+  watch-desktop/nixos/pearcircle-watch.nix
 )
 _bump_existing=()
 for _p in "${_bump_paths[@]}"; do [ -e "$_p" ] && _bump_existing+=("$_p"); done
