@@ -2699,8 +2699,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
       // Repair lifecycle: refresh promptly so the needs-repair / Repairing...
       // banners flip without waiting for the next ~3s poll.
       pear.on('circle:degraded', refresh),
-      pear.on('circle:moved', ({ from, to }) => {
-        setSelectedCircleId((prev) => (prev === from ? to : prev))
+      pear.on('circle:moved', () => {
         setKeysChangedAt(Date.now())
         setBackupBannerSnoozed(false)
         refresh()
@@ -2743,7 +2742,8 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
     }
   }, [mutedPlaces])
 
-  // If a circle the user filtered to gets removed (left), drop the filter.
+  // If a circle the user filtered to gets removed (left), drop the filter. If it
+  // got new keys, follow it.
   // Guard against cold-start: when circles haven't loaded yet (refresh is
   // async) the array is empty and would falsely match "circle was removed".
   // Notification-tap routes set selectedCircleId before circles arrive, so
@@ -2751,7 +2751,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
   useEffect(() => {
     if (!selectedCircleId) return
     if (circles.length === 0) return
-    if (!circles.some(c => c.circleId === selectedCircleId)) setSelectedCircleId(null)
+    if (!circles.some(c => c.circleId === selectedCircleId)) setSelectedCircleId(circles.find(c => c.movedFrom === selectedCircleId)?.circleId ?? null)
   }, [circles, selectedCircleId])
 
   // If the focused member disappears from the active set (circle filter

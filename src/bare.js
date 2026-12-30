@@ -1665,6 +1665,8 @@ const handlers = {
           recreatedFrom: lv.recreatedFrom || null,
           recreatedTo: lv.recreatedTo || null,
           recreatedAt: typeof lv.recreatedAt === 'number' ? lv.recreatedAt : null,
+          // The circle this one replaced when it got new keys (src/moves.js).
+          movedFrom: lv.movedFrom || null,
           // The migration nudge this circle still owes its members (proposal
           // 2026-07-24). In-memory read, so it costs the poll nothing.
           supersedePending: _supersedePending.has(circleId),
