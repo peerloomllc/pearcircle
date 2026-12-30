@@ -40,6 +40,8 @@ const { openSelfCore, openPeerCore, selfCoreBroken, appendFix, readTip, readTipD
 const { findSkippedRows } = require('./skippedRows')
 const { isWriterKey, recordEncoding } = require('./lib/badEntry')
 const { shownText } = require('./lib/text')
+const { createInvites, newInvite, readInvite, circleMark, GRACE_MS: INVITE_GRACE_MS } = require('./invites')
+const { listInvites, lookupInvite, newcomerRow, newWatcherRow, memberState } = require('./lib/inviteRows')
 const Protomux = require('protomux')
 const { signValue, verifyValue, verifyValueWithSigner } = require('./lib/sign')
 const { shouldAcceptSeederRow, buildSeederRevoke, buildSeederAdmission, buildSeederGone, sanitizeSeederNickname } = require('./lib/seederApply')
@@ -57,7 +59,7 @@ const { summarizeSeederCoverage } = require('./lib/seederCoverage')
 const { revocationNoticeFor, recordRevocationNotice, clearRevocationNotice, loadRevokedCircles } = require('./lib/seederRevocation')
 const { circleIsDeleted, memberHiddenByLeft, memberHiddenByRemoved, shouldAcceptRemovedRow, shouldRecoverFromTombstone } = require('./lib/circleFilter')
 const { memberHiddenByHide, memberLastActiveAt, canHideMember, shouldAcceptHiddenRow } = require('./lib/memberHide')
-const { shouldAcceptWatcherRow, shouldAcceptWatcherRemovedRow, watcherActive, checkWatcherHello, normalizeWatcherLabel } = require('./lib/watcher')
+const { shouldAcceptWatcherRow, shouldAcceptWatcherRemovedRow, watcherActive, checkWatcherHello, normalizeWatcherLabel, WATCHER_LABEL_MAX } = require('./lib/watcher')
 const { liveRecipientSet } = require('./lib/liveRecipients')
 const { isRemoved, someoneWasRemoved } = require('./lib/removedRows')
 const accountBackup = require('./lib/accountBackup')
@@ -221,6 +223,12 @@ let _store = null
 let _localDb = null
 let _identity = null
 let _swarm = null
+let _invites = null // one-person invites, src/invites.js
+let _invitesChanged = false // a circle changed since they were last looked through
+// Whether every circle gives out one-person links. Until everyone can read them,
+// only circles with `rules: 2` do.
+const ONE_PERSON_LINKS = false
+const MAX_OPEN_LINKS = 10 // per person and circle
 // Extra lookups of a just-joined circle topic until the circle has a peer
 // (src/lib/lookAgain.js). Started by joinCircleTopic, stopped on leave,
 // rollback and swarm teardown.
@@ -1197,7 +1205,7 @@ const handlers = {
       try {
         const existing = await base.view.get('member:' + ourKey)
         const joinedAt = existing?.value?.joinedAt ?? updatedAt
-        const memberValue = { pubkey: ourKey, displayName: trimmed, joinedAt, caps: [OWNER_V2_CAP], v: 1 }
+        const memberValue = { pubkey: ourKey, displayName: trimmed, joinedAt, caps: [OWNER_V2_CAP], ...usedInvites(existing?.value), v: 1 }
         if (avatarValue) memberValue.avatar = avatarValue
         await base.append({
           type: 'put',
@@ -1416,6 +1424,9 @@ const handlers = {
     if (!_initialized) throw new Error('worklet not initialized')
     if (typeof invite !== 'string') throw new Error('invite must be a string')
 
+    const onePerson = readInvite(invite)
+    if (onePerson) return await joinWithOnePersonLink(invite, onePerson)
+
     const parsed = parseInvite(invite)
     if (!parsed.ok) throw new Error('invalid invite: ' + parsed.error)
     // A watch invite is for the PearCircle desktop app (proposal
@@ -1568,6 +1579,15 @@ const handlers = {
     return { ...record, alreadyJoined: false }
   },
 
+  // Joins with a one-person link that no member has answered yet.
+  'invites:pending': async () => ({ pending: _invites ? _invites.pending() : [] }),
+
+  'invites:stop': async ({ id } = {}) => {
+    if (typeof id !== 'string') throw new Error('id must be a string')
+    if (_invites) await _invites.cancel(id)
+    return { ok: true }
+  },
+
   'circle:get': async ({ circleId } = {}) => {
     if (!_initialized) throw new Error('worklet not initialized')
     if (typeof circleId !== 'string') throw new Error('circleId must be a string')
@@ -1648,7 +1668,8 @@ const handlers = {
       : profile.displayName
     const joinedAt = Date.now()
 
-    const memberValue = { pubkey: ourKey, displayName: dn, joinedAt, caps: [OWNER_V2_CAP], v: 1 }
+    const existing = await base.view.get('member:' + ourKey)
+    const memberValue = { pubkey: ourKey, displayName: dn, joinedAt, caps: [OWNER_V2_CAP], ...usedInvites(existing?.value), v: 1 }
     if (profile.avatar) memberValue.avatar = profile.avatar
     await base.append({
       type: 'put',
@@ -1812,15 +1833,31 @@ const handlers = {
   // flow — no new state, no Hyperbee writes, just a deterministic build.
   // `role: 'watch'` builds a watch invite for the desktop watcher (proposal
   // 2026-10-18-watch-only-client).
-  'circle:invite': async ({ circleId, role } = {}) => {
+  // `another` makes a new one-person link next to the ones that are still open.
+  'circle:invite': async ({ circleId, role, another } = {}) => {
     if (!_initialized) throw new Error('worklet not initialized')
     if (typeof circleId !== 'string') throw new Error('circleId must be a string')
     const record = await _localDb.get('circles:joined:' + circleId)
     if (!record?.value) throw new Error('not a member of that circle')
     const { name, circleKey, bootstrap, encryptionKey } = record.value
+    if (await givesOnePersonLinks(circleId)) return await onePersonLink(circleId, record.value, role === 'watch' ? 'watch' : 'member', another === true)
     const inviterPublicKey = b4a.toString(_identity.publicKey, 'hex')
     const invite = buildInvite({ circleId, name, circleKey, bootstrap, encryptionKey, inviterPublicKey, role: role === 'watch' ? 'watch' : 'member' })
     return { invite, name }
+  },
+
+  // What became of a one-person link: { used: { pubkey, name } | null, cancelled }.
+  'circle:invite:state': async ({ circleId, id } = {}) => {
+    const base = _circleBases.get(circleId)
+    if (!base) throw new Error('not a member of that circle')
+    const invite = await lookupInvite(base.view, id)
+    return { used: invite?.used ?? null, cancelled: !invite || invite.cancelled }
+  },
+
+  'circle:invite:cancel': async ({ circleId, id } = {}) => {
+    if (typeof circleId !== 'string' || typeof id !== 'string') throw new Error('circleId and id must be strings')
+    if (!(await saveMyInvites(circleId, (list) => list.map((i) => (i.id === id ? { ...i, off: true } : i))))) throw new Error('The link could not be cancelled. Please try again.')
+    return { ok: true }
   },
 
   // Mint a seed-only invite for a circle the local device is a member of.
@@ -3498,14 +3535,139 @@ async function observePeerBattery (circleId, value) {
   }})
 }
 
-async function writePresenceToCircle (circleId, state, expiresAt = null) {
+//
+// The row also holds the one-person invites we made (src/lib/inviteRows.js), so
+// every write takes them along and only one runs at a time.
+const _presenceWrites = new Map() // circleId -> the last write
+function writePresenceToCircle (circleId, state, expiresAt = null, changeInvites = (list) => list) {
+  const write = (_presenceWrites.get(circleId) || Promise.resolve()).then(async () => {
+    const base = _circleBases.get(circleId)
+    if (!base || !base.writable) return false
+    const ourKey = b4a.toString(_identity.publicKey, 'hex')
+    const prev = (await withTimeout(base.view.get('presence:' + ourKey), READ_TIMEOUT_MS)).value?.value
+    const setAt = Math.max(Date.now(), (prev?.setAt || 0) + 1)
+    const payload = { pubkey: ourKey, state, setAt, v: 1 }
+    if (typeof expiresAt === 'number') payload.expiresAt = expiresAt
+    const open = (Array.isArray(prev?.invites) ? prev.invites : []).filter((i) => i.exp + INVITE_GRACE_MS > setAt)
+    const invites = changeInvites(open)
+    if (invites.length) payload.invites = invites
+    const value = signValue(payload, _identity.secretKey)
+    return await safeAppend(base, { type: 'put', key: 'presence:' + ourKey, value }, 'presence')
+  })
+  _presenceWrites.set(circleId, write.catch(() => {}))
+  return write
+}
+
+// --- One-person invites (src/invites.js) ------------------------------------
+
+async function givesOnePersonLinks (circleId) {
+  if (ONE_PERSON_LINKS) return true
+  return (await _circleBases.get(circleId)?.view.get('circle'))?.value?.rules >= 2
+}
+
+async function saveMyInvites (circleId, change) {
+  const sharing = getCircleSharing(circleId)
+  const saved = await writePresenceToCircle(circleId, sharing.enabled ? 'visible' : 'muted', sharing.expiresAt, change)
+  await _invites.refresh()
+  return saved
+}
+
+// The links we made that still work, newest first.
+async function myOpenLinks (circleId, view) {
+  const mine = (await _localDb.get('invites:mine:' + circleId))?.value ?? []
+  const open = []
+  for (const link of mine) {
+    if (link.expiresAt <= Date.now()) continue
+    const invite = await lookupInvite(view, link.id)
+    if (invite && !invite.used && !invite.cancelled) open.unshift(link)
+  }
+  return open
+}
+
+// The newest link that still works, or a new one. The circle does not hold the
+// link itself, so this phone keeps the ones it made.
+async function onePersonLink (circleId, { name, bootstrap }, role, another) {
   const base = _circleBases.get(circleId)
-  if (!base || !base.writable) return
+  if (!base?.writable) throw new Error('This phone cannot invite people to this circle yet. Open PearCircle while someone else in the circle has it open.')
+  let open = await myOpenLinks(circleId, base.view)
+  if (another || !open.some((l) => l.role === role)) {
+    if (open.length >= MAX_OPEN_LINKS) throw new Error(`You have ${MAX_OPEN_LINKS} open links for this circle. Cancel one first.`)
+    const { id, expiresAt, link } = newInvite({ bootstrap, name, role })
+    if (!(await saveMyInvites(circleId, (list) => [...list, { id, exp: expiresAt, ...(role === 'watch' ? { role } : {}) }]))) throw new Error('The link could not be made. Please try again.')
+    open = [{ id, link, expiresAt, role }, ...open]
+    await _localDb.put('invites:mine:' + circleId, [...open].reverse())
+  }
+  const { id, link, expiresAt } = open.find((l) => l.role === role)
+  return { invite: link, name, id, expiresAt, others: open.filter((l) => l.id !== id).map(({ id, expiresAt, role }) => ({ id, expiresAt, role })) }
+}
+
+async function joinWithOnePersonLink (link, invite) {
+  if (invite.role === 'watch' && !_watchMode) throw new Error('This is a watch invite for the PearCircle desktop app. Ask for a normal invite to join from a phone.')
+  if (invite.role !== 'watch' && _watchMode) throw new Error('This link is for a phone. Ask for a link for a desktop watcher.')
+  for await (const { value } of _localDb.createReadStream({ gt: 'circles:joined:', lt: 'circles:joined:~' })) {
+    if (!value?.bootstrap || circleMark(value.bootstrap) !== invite.circle) continue
+    const base = _circleBases.get(value.circleId)
+    const inIt = _watchMode ? _watchStatus.get(value.circleId) !== 'removed' : base && !['left', 'removed'].includes(await memberState(base.view, b4a.toString(_identity.publicKey, 'hex')))
+    if (inIt) return { ...value, alreadyJoined: true }
+  }
+  await _invites.join(link)
+  return { waiting: true, id: invite.id, name: invite.name, expiresAt: invite.expiresAt }
+}
+
+// A connection that began with an invite is not on the circle's topic, so count
+// the person behind it as a peer of the circle here.
+function addCirclePeer (circleId, conn) {
+  const peers = _circlePeers.get(circleId)
+  const remotePublicKey = _connPubkey.get(conn)
+  if (!peers || !remotePublicKey || peers.has(remotePublicKey)) return
+  peers.add(remotePublicKey)
+  send({ event: 'peer:connected', data: { circleId, remotePublicKey } })
+  conn.on('close', () => {
+    _circlePeers.get(circleId)?.delete(remotePublicKey)
+    send({ event: 'peer:disconnected', data: { circleId, remotePublicKey } })
+  })
+}
+
+function openInvites () {
   const ourKey = b4a.toString(_identity.publicKey, 'hex')
-  const payload = { pubkey: ourKey, state, setAt: Date.now(), v: 1 }
-  if (typeof expiresAt === 'number') payload.expiresAt = expiresAt
-  const value = signValue(payload, _identity.secretKey)
-  await safeAppend(base, { type: 'put', key: 'presence:' + ourKey, value }, 'presence')
+  return createInvites({
+    identity: _identity,
+    swarm: _swarm,
+    localDb: _localDb,
+    myName: async (role) => (role === 'watch' ? _watchLabel : (await readProfileForMemberRow(ourKey)).displayName),
+    active: async () => {
+      const out = []
+      for (const [circleId, base] of _circleBases) {
+        if (!base.writable || _degradedCircles.has(circleId)) continue
+        for (const invite of await listInvites(base.view)) out.push({ ...invite, circleId })
+      }
+      return out
+    },
+    lookup: async (circleId, id, identity) => lookupInvite(_circleBases.get(circleId).view, id, identity),
+    admit: async (circleId, id, { identity, name }, role) => {
+      const base = _circleBases.get(circleId)
+      const row = role === 'watch'
+        ? await newWatcherRow(base.view, { id, identity, label: normalizeWatcherLabel(name.slice(0, WATCHER_LABEL_MAX)) ?? 'Desktop watcher', addedBy: ourKey })
+        : await newcomerRow(base.view, { id, identity, name, addedBy: ourKey, caps: [OWNER_V2_CAP] })
+      const key = (role === 'watch' ? 'watcher:' : 'member:') + identity
+      return await safeAppend(base, { type: 'put', key, value: signValue(row, _identity.secretKey) }, 'invite')
+    },
+    keysOf: async (circleId) => {
+      const record = (await _localDb.get('circles:joined:' + circleId))?.value
+      if (!record || !_circleBases.get(circleId)?.writable) return null
+      const { circleKey, bootstrap, encryptionKey, name } = record
+      return { circleKey, bootstrap, encryptionKey, name }
+    },
+    onWelcomed: addCirclePeer,
+    enter: async ({ circleId, circleKey, bootstrap, encryptionKey, name, inviter }, conn) => {
+      const invite = buildInvite({ circleId, name, circleKey, bootstrap, encryptionKey, inviterPublicKey: inviter })
+      await handlers['circle:join']({ invite })
+      addCirclePeer(circleId, conn)
+    },
+    onJoined: (data) => send({ event: 'invite:joined', data }),
+    onProgress: (data) => send({ event: 'invite:progress', data }),
+    log: (step, extra) => mark('invite:' + step, extra),
+  })
 }
 
 // Per-circle sharing helpers. _circleSharing stores explicit entries
@@ -4362,6 +4524,7 @@ const _viewSnapshotCache = new Map() // circleId → { base, gen, view: {...} }
 const _viewGen = new Map() // circleId → number
 
 function invalidateCircleView (circleId) {
+  _invitesChanged = true
   _viewGen.set(circleId, (_viewGen.get(circleId) || 0) + 1)
   _viewSnapshotCache.delete(circleId)
   if (_liveRecipients.has(circleId)) scheduleLiveRecipientsRefresh(circleId)
@@ -4702,6 +4865,7 @@ async function tearDownCircleLocally (circleId) {
   await _localDb.del('sharing:' + circleId).catch(() => {})
   await _localDb.del('trips:sharing:' + circleId).catch(() => {})
   await _localDb.del('pauses:' + circleId).catch(() => {})
+  await _localDb.del('invites:mine:' + circleId).catch(() => {})
   await _localDb.del('lastknownSelfName:' + circleId).catch(() => {})
   // Saved first, so the next start finishes it if the app stops halfway.
   if (logs.length) await _localDb.put('erase:' + circleId, logs)
@@ -4830,6 +4994,8 @@ async function emitMemberJoined (view, circleId, memberValue, priorValue) {
     // not a join. View-backed, so it holds even on a fresh session with an
     // empty dedup set, unlike the in-session set alone.
     if (priorValue && typeof priorValue.joinedAt === 'number' && priorValue.joinedAt >= joinedAt) return
+    // Two phones let the same person in at the same moment: one notice.
+    if (memberValue.addedBy && priorValue && joinedAt - priorValue.joinedAt < 60000) return
     const { ourKeyHex, joinedAt: ourJoinedAt } = await memberSelfAnchor(view)
     if (pubkey === ourKeyHex) return
     if (typeof ourJoinedAt === 'number' && joinedAt <= ourJoinedAt) return
@@ -5480,6 +5646,11 @@ async function applyCircleNodes (nodes, view, base, circleId) {
   invalidateCircleView(cid)
 }
 
+// The invites a member came in with stay in their row, or a used link would work again.
+function usedInvites (memberRow) {
+  return Array.isArray(memberRow?.joinedBy) ? { joinedBy: memberRow.joinedBy } : {}
+}
+
 async function autoAppendMemberRow (circleId) {
   // A voluntary leave is in flight: do not resurrect our member row. The
   // rejoin-recovery below would otherwise read our own left: tombstone as
@@ -5518,6 +5689,14 @@ async function autoAppendMemberRow (circleId) {
     if (!hidden && !unhide) {
       // A real leave or removal is in force: write nothing.
       if (tombstoned) return
+      // The member who let us in wrote this row. Make it our own, with our photo.
+      if (existing.value.addedBy) {
+        const { avatar, displayName } = await readProfileForMemberRow(ourKey)
+        const value = { pubkey: ourKey, displayName, joinedAt: existing.value.joinedAt, caps: [OWNER_V2_CAP], ...usedInvites(existing.value), v: 1 }
+        if (avatar) value.avatar = avatar
+        await safeAppend(base, { type: 'put', key: 'member:' + ourKey, value }, 'member')
+        return
+      }
       // Upgraded from a version without the owner-v2 cap: advertise it once,
       // keeping joinedAt so nobody gets a "joined" notice (proposal
       // 2026-10-06-owner-continuity).
@@ -5529,7 +5708,7 @@ async function autoAppendMemberRow (circleId) {
     }
   }
   const profile = await readProfileForMemberRow(ourKey)
-  const memberValue = { pubkey: ourKey, displayName: profile.displayName, joinedAt: Date.now(), caps: [OWNER_V2_CAP], v: 1 }
+  const memberValue = { pubkey: ourKey, displayName: profile.displayName, joinedAt: Date.now(), caps: [OWNER_V2_CAP], ...usedInvites(existing?.value), v: 1 }
   if (profile.avatar) memberValue.avatar = profile.avatar
   if (unhide) memberValue.rejoin = 'unhide'
   if (await safeAppend(base, { type: 'put', key: 'member:' + ourKey, value: memberValue }, 'member')) {
@@ -7906,6 +8085,7 @@ async function onSwarmConnection (conn, info) {
   armStaleConnTimeout(conn)
   registerPairNotify(conn)
   registerLiveNotify(conn)
+  _invites.onConnection(conn)
 
   // info.topics is asymmetric on real-DHT connections: the lookup side may
   // have it populated, the announce side often does not. Setting up the
@@ -8630,6 +8810,7 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
   // server Hyperswarm made in its constructor is untouched. plsDht() wraps
   // this same DHT and gets this wrapper back, so seeder dials are not wrapped twice.
   _swarm.dht = relayingDht(_swarm.dht, { useRelay: () => _useRelay, relayKey: RELAY_PUBLIC_KEY })
+  _invites = openInvites()
   _swarm.on('connection', onSwarmConnection)
   mark('init:swarm-created', { relay: _useRelay && !!RELAY_PUBLIC_KEY })
 
@@ -8771,7 +8952,12 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
   // (the foreground service keeps the bare process alive in the
   // background) so a fresh-joined circle gets our member row appended
   // promptly regardless of HomeMapView's polling cadence.
+  await _invites.start()
   setInterval(() => {
+    if (_invitesChanged) {
+      _invitesChanged = false
+      _invites.refresh().catch((e) => console.warn('[bare] invites refresh failed', e?.message))
+    }
     for (const [circleId, base] of _circleBases) {
       // Local + idempotent: must run regardless of peer connectivity so a
       // fresh-joined or just-became-writable circle publishes our rows even

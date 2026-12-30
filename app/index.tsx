@@ -1299,6 +1299,8 @@ export default function Index() {
       onEvent('seeder:admitted', (data) => emitEvent('seeder:admitted', data)),
       onEvent('seeder:revoked', (data) => emitEvent('seeder:revoked', data)),
       onEvent('sharing:changed', (data) => emitEvent('sharing:changed', data)),
+      onEvent('invite:joined', (data) => emitEvent('invite:joined', data)),
+      onEvent('invite:progress', (data) => emitEvent('invite:progress', data)),
       onEvent('circle:deleted', (data) => emitEvent('circle:deleted', data)),
       onEvent('circle:removed-self', (data) => emitEvent('circle:removed-self', data)),
       onEvent('tripNotifications:changed', (data) => emitEvent('tripNotifications:changed', data)),

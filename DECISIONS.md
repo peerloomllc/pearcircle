@@ -2,6 +2,16 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-30 - Invites for one person and 24 hours
+Tier: T3. Proposal approved by Tim on 2026-12-30 (kept outside this repo).
+Context: the website describes invites as single use. The idea comes from `@peerloom/core/invites`.
+Choice:
+- The new link holds a secret and no keys. The public half of its key pair is the invite's id, the swarm topic and the name of the channel. A member's phone writes who uses the invite into the circle and sends the keys after that (`src/invites.js`).
+- No new kinds of rows: open invites are a field in the inviter's `presence:` row, used ones a field in the newcomer's `member:` row (`src/lib/inviteRows.js`). Versions before this one keep both fields as they are.
+- Everyone who updates can read the new links. They are given out only in circles that got new keys, because everyone there can read them. `ONE_PERSON_LINKS` turns them on for every circle, one release later.
+Alternatives considered: a new kind of row for invites - older versions skip it for good (2026-12-28).
+Consequences: with a new link, a member has to be online once within the 24 hours. The app keeps asking until then and says so. A version before this one cannot open a new link.
+
 ## 2026-12-29 - Leaving a circle erases its logs from the phone
 Tier: T2. Proposal approved by Tim on 2026-12-29 (kept outside this repo).
 Context: leaving closed a circle's logs and kept them. The stop of 2026-05-29 was about clearing logs of a circle that is still in use, and it still stands.
