@@ -74,7 +74,7 @@ are a separate app: a watch-only map for a computer. See
 [`watch-desktop/`](watch-desktop/README.md).
 
 ### Pairing
-You pair into a circle via a one-time invite link or QR code. The link encodes the cryptographic address of the circle - there's no server involved. After joining, every device in the circle remembers every other one and can sync directly.
+You join a circle with an invite link or QR code from someone in it. There's no server involved. After joining, every device in the circle remembers every other one and can sync directly.
 
 ---
 

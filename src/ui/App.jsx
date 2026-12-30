@@ -671,6 +671,11 @@ export function App () {
     pear.on('deeplink:invite', ({ url }) => {
       if (typeof url === 'string') setSheet({ name: 'join', invite: url })
     })
+    pear.on('invite:joined', ({ circleId }) => {
+      refresh()
+      setView({ name: 'home', selectCircle: circleId })
+      setSheet((prev) => (prev?.name === 'join' ? null : prev))
+    })
     // Notification taps from the shell route here so any current view
     // (Profile, Join, etc.) gets superseded by home with focus state.
     // seq forces a new prop reference even on repeat-taps of the same
@@ -1669,25 +1674,56 @@ function CreateView ({ open = true, onClose, onCreated }) {
   )
 }
 
-// Sheet for sharing an invite to an existing circle. Fetches the invite
-// link on open via circle:invite (which rebuilds it deterministically
-// from the local joined-record) and renders the same QR/copy/share UI
-// CreateView's result state uses. The Person / Desktop watcher switch picks a
-// normal invite or a watch invite (proposal 2026-10-18-watch-only-client).
+// One-person links work for 24 hours, so this is always today or tomorrow.
+function untilLabel (ts) {
+  const d = new Date(ts)
+  return (d.toDateString() === new Date().toDateString() ? 'today ' : 'tomorrow ') + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+}
+
+// Sheet for sharing an invite to an existing circle. The Person / Desktop
+// watcher switch picks a normal invite or a watch invite (proposal
+// 2026-10-18-watch-only-client). circle:invite answers with a link for one
+// person (with an id) or with the older kind that anyone can use.
 function InviteShareView ({ circleId, circleName, onClose }) {
-  const [invite, setInvite] = useState(null)
+  const [result, setResult] = useState(null) // { invite, id?, expiresAt?, others? }
+  const [state, setState] = useState(null) // of a one-person link: { used, cancelled }
   const [error, setError] = useState(null)
   const [role, setRole] = useState('member')
-  useEffect(() => {
-    if (!circleId) return
-    let cancelled = false
-    setInvite(null)
+  const turn = useRef(0) // only the last request counts
+  const load = async (another) => {
+    const mine = ++turn.current
+    setResult(null)
+    setState(null)
     setError(null)
-    callWithTimeout('circle:invite', { circleId, role })
-      .then((r) => { if (!cancelled) setInvite(r?.invite ?? null) })
-      .catch((e) => { if (!cancelled) setError(e?.code === 'IPC_TIMEOUT' ? 'Loading the invite is taking too long. Please reopen this sheet.' : String(e?.message ?? e)) })
-    return () => { cancelled = true }
-  }, [circleId, role])
+    try {
+      const r = await callWithTimeout('circle:invite', { circleId, role, another }, { retries: 0 })
+      if (mine !== turn.current) return
+      if (r?.invite) setResult(r)
+      else setError(r?.error || 'Could not make an invite')
+    } catch (e) {
+      if (mine !== turn.current) return
+      setError(e?.code === 'IPC_TIMEOUT' ? 'Loading the invite is taking too long. Please reopen this sheet.' : String(e?.message ?? e))
+    }
+  }
+  useEffect(() => { load(false) }, [circleId, role])
+  // Shows who joined with it, as soon as this phone knows.
+  const id = result?.id
+  useEffect(() => {
+    if (!id) return
+    const look = async () => {
+      const r = await pear.call('circle:invite:state', { circleId, id })
+      if (r && !r.error) setState(r)
+    }
+    const timer = setInterval(look, 3000)
+    return () => clearInterval(timer)
+  }, [circleId, id])
+  const cancel = async (linkId) => {
+    setError(null)
+    const r = await pear.call('circle:invite:cancel', { circleId, id: linkId })
+    if (r?.error) setError(r.error)
+    else if (linkId === id) setState({ used: null, cancelled: true })
+    else setResult((prev) => ({ ...prev, others: prev.others.filter((o) => o.id !== linkId) }))
+  }
   const tab = (value, label) => (
     <button
       onClick={() => setRole(value)}
@@ -1702,6 +1738,7 @@ function InviteShareView ({ circleId, circleName, onClose }) {
       {label}
     </button>
   )
+  const done = state?.used || state?.cancelled
   return (
     <div style={s.screen}>
       <BackBar onBack={onClose} title={circleName ?? 'Invite'} />
@@ -1710,15 +1747,36 @@ function InviteShareView ({ circleId, circleName, onClose }) {
         {tab('watch', 'Desktop watcher')}
       </div>
       {error && <p style={s.error}>{error}</p>}
-      {!error && !invite && <p style={s.muted}>Building invite...</p>}
-      {invite && (
+      {!error && !result && <p style={s.muted}>Building invite...</p>}
+      {result && !done && (
         <>
           <p style={s.muted}>{role === 'watch'
             ? 'Open this link in the PearCircle desktop app. It will see everyone on the map but never share a location of its own. Everyone in the circle is told when it joins, and anyone can remove it.'
             : 'Share the QR code or paste the link to invite someone to this circle.'}</p>
-          <QrImage text={invite} />
-          <textarea style={s.inviteBox} readOnly value={invite} onFocus={(e) => e.target.select()} />
-          <ShareButton text={invite} />
+          <p style={s.hint}>{!result.id
+            ? 'Anyone with this link can join until you recreate the circle.'
+            : `Works for one ${role === 'watch' ? 'computer' : 'person'}, until ${untilLabel(result.expiresAt)}.`}</p>
+          <QrImage text={result.invite} />
+          <textarea style={s.inviteBox} readOnly value={result.invite} onFocus={(e) => e.target.select()} />
+          <ShareButton text={result.invite} />
+        </>
+      )}
+      {done && (
+        <p style={{ ...s.section, textAlign: 'center' }}>
+          {state.used ? `${state.used.name || 'Someone'} joined with this link.` : 'This link is cancelled.'}
+        </p>
+      )}
+      {result?.id && (
+        <>
+          <button style={s.secondaryBtn} onClick={() => load(true)}>New link</button>
+          {!done && <button style={{ ...s.dangerBtn, marginTop: spacing.sm }} onClick={() => cancel(id)}>Cancel link</button>}
+          {result.others.length > 0 && <p style={{ ...s.label, marginTop: spacing.lg }}>Other open links</p>}
+          {result.others.map((o) => (
+            <div key={o.id} style={{ ...s.row, alignItems: 'center' }}>
+              <span style={s.muted}>{o.role === 'watch' ? 'Desktop watcher' : 'Person'}, until {untilLabel(o.expiresAt)}</span>
+              <button style={{ ...linkBtnStyle, color: colors.error }} onClick={() => cancel(o.id)}>Cancel</button>
+            </div>
+          ))}
         </>
       )}
     </div>
@@ -2317,11 +2375,19 @@ function OldSeederRows ({ active = true, reload = 0 }) {
   )
 }
 
+// What a member's phone answered to a one-person link. Anything else: still waiting.
+const WAITING_TEXT = {
+  used: 'Someone else already used this link. Ask for a new one.',
+  cancelled: 'This link no longer works. Ask for a new one.',
+  ended: 'This link has ended. Ask for a new one.',
+}
+
 function JoinView ({ open = true, onClose, onJoined, initialInvite }) {
   const [invite, setInvite] = useState(initialInvite ?? '')
   const [joining, setJoining] = useState(false)
   const [error, setError] = useState(null)
   const [already, setAlready] = useState(null) // { circleId, name } | null
+  const [waiting, setWaiting] = useState([]) // one-person links no member has answered yet
 
   // Reseed the invite field when the parent re-opens the sheet with a
   // fresh deep-link URL, and clear stale "already a member" / error state
@@ -2341,6 +2407,27 @@ function JoinView ({ open = true, onClose, onJoined, initialInvite }) {
     }
   }, [open, initialInvite])
 
+  const loadWaiting = useCallback(async () => {
+    const r = await pear.call('invites:pending')
+    if (Array.isArray(r?.pending)) setWaiting(r.pending)
+  }, [])
+  useEffect(() => {
+    if (!open) return
+    loadWaiting()
+    const offs = [
+      pear.on('invite:progress', ({ why }) => {
+        if (why === 'ended') setError(WAITING_TEXT.ended)
+        loadWaiting()
+      }),
+      pear.on('invite:joined', loadWaiting),
+    ]
+    return () => { for (const off of offs) off() }
+  }, [open, loadWaiting])
+  const stopWaiting = async (id) => {
+    await pear.call('invites:stop', { id })
+    loadWaiting()
+  }
+
   const onScan = async () => {
     setError(null)
     try {
@@ -2358,7 +2445,10 @@ function JoinView ({ open = true, onClose, onJoined, initialInvite }) {
     try {
       const r = await pear.call('circle:join', { invite: invite.trim() })
       setJoining(false)
-      if (r?.circleId) {
+      if (r?.waiting) {
+        setInvite('')
+        loadWaiting()
+      } else if (r?.circleId) {
         if (r.alreadyJoined) {
           setAlready({ circleId: r.circleId, name: typeof r.name === 'string' && r.name ? r.name : null })
         } else {
@@ -2403,6 +2493,15 @@ function JoinView ({ open = true, onClose, onJoined, initialInvite }) {
   return (
     <div style={s.screen}>
       <BackBar onBack={onClose} title='Join Circle' />
+      {waiting.map((w) => (
+        <div key={w.id} style={s.section}>
+          <p style={{ ...typography.body, margin: `0 0 ${spacing.sm}px` }}>
+            {WAITING_TEXT[w.why] || `Waiting for someone in ${w.name || 'the circle'} to open PearCircle.`}
+          </p>
+          {!WAITING_TEXT[w.why] && <p style={s.hint}>You can close this screen. The link works until {untilLabel(w.expiresAt)}.</p>}
+          <button style={linkBtnStyle} onClick={() => stopWaiting(w.id)}>{WAITING_TEXT[w.why] ? 'OK' : 'Stop waiting'}</button>
+        </div>
+      ))}
       <label style={s.label}>Paste invite link</label>
       <textarea
         style={s.textarea}
