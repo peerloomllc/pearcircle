@@ -176,11 +176,11 @@ function createInvites ({ identity, swarm, localDb, myName, active, lookup, admi
     const no = (why) => ({ t: 'no', why })
     const claim = readClaim(msg, id, mux.stream.remotePublicKey)
     if (!claim) return null
-    const keys = await keysOf(circleId)
-    if (!keys) return no('cannot')
     let invite = await lookup(circleId, id, claim.identity)
     if (!invite) return no('unknown')
     if (invite.cancelled) return no('cancelled')
+    const keys = await keysOf(circleId)
+    if (!keys) return no('cannot')
     if (invite.used && !invite.usedByThem) return no('used')
     if (!invite.usedByThem) {
       if (now() > invite.expiresAt) return no('ended')

@@ -101,6 +101,8 @@ JSON-over-newline, dispatched by `method`, identical to PearCal/PearGuard:
 
 A new kind of circle row is only written once every member's version knows it (as `coowner:` with `OWNER_V2_CAP`). Older versions skip it, and never get it after updating (`DECISIONS.md`, 2026-12-28).
 
+A circle that got new keys has the row `rules`, and no version before 1.1.16 can be in it. Rules that older versions do not know apply only there (`DECISIONS.md`, 2026-12-30).
+
 ### Invite Link Protocol (provisional)
 
 Format: `https://peerloomllc.com/circle/join?circle={base64(circleId)}&name={name}&key={circleKey}&inviter={publicKey}`

@@ -27,7 +27,7 @@ const HEX_64 = /^[0-9a-f]{64}$/i
 // the new key to get re-admitted — otherwise the device stays read-only.
 const PAIR_HELLO_RETRY_MS = 5000
 
-function setupPairChannel ({ conn, circleId, base, onWriterAdded, getWatcherHello, onWatcherHello, mark }) {
+function setupPairChannel ({ conn, circleId, base, onWriterAdded, getWatcherHello, onWatcherHello, mayAdd, mark }) {
   const mux = Protomux.from(conn)
   let writerHello
   let watcherHello
@@ -98,6 +98,7 @@ function setupPairChannel ({ conn, circleId, base, onWriterAdded, getWatcherHell
       // Idempotent: the joiner re-advertises on a timer, so ignore a key we
       // have already added on this channel (avoids redundant addWriter ops).
       if (addedWriters.has(msg.writerKey)) return
+      if (typeof mayAdd === 'function' && !(await mayAdd(b4a.toString(conn.remotePublicKey, 'hex')))) return
       addedWriters.add(msg.writerKey)
       try {
         await base.append({ type: 'addWriter', pubkey: msg.writerKey })
