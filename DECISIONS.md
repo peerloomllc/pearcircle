@@ -2,6 +2,19 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-30 - New keys for a circle
+Tier: T3. Proposal approved by Tim on 2026-12-30 (kept outside this repo).
+Context: a circle's keys never changed, so removing someone and recreating a circle were two separate things, and a recreate asked everyone to join again. The idea comes from PearOffice (`src/worklet/moves.js`).
+Choice:
+- Removing someone, or "Change keys", makes a copy of the circle with new keys and a new id. The `supersede:` row, which older versions already store, carries it with one envelope per person who stays. Their phones switch by themselves (`src/moves.js`, `src/lib/moveRows.js`).
+- From the moment a phone sees the row it writes nothing in the old circle. What it would have written goes into the new one. A phone that was off adds its own entries when it comes along.
+- An older version does not hold up a change. Its owner is named in the question before it, stays in the old circle and is shown as "Not here yet". Others still see that person's position. After the update that phone switches too.
+- Two changes at once: every phone picks the same one with `pickMove`. The owner's goes first.
+- The new circle has the row `rules`, which no older version can get into. Stricter rules apply only there: the first rows come from the phone that made the copy, and only people in the circle are let in as writers. Circles without it apply exactly as before.
+- The old circle stays on the phone, out of sight, until everyone has switched: at least 7 days and at most 90.
+Alternatives considered: new keys inside the same circle - an Autobase has one encryption key for its lifetime. Waiting until everyone has updated - one unused phone would block every removal.
+Consequences: a circle's id changes, so everything stored under it is moved (`circle:moved`; the shell moves the muted places). A backup from before a change restores the old circle, so the backup reminder shows again. Followed seeders come along, others need a new seed invite. A phone that just switched can read at once and write as soon as it meets another one that has switched.
+
 ## 2026-12-29 - Leaving a circle erases its logs from the phone
 Tier: T2. Proposal approved by Tim on 2026-12-29 (kept outside this repo).
 Context: leaving closed a circle's logs and kept them. The stop of 2026-05-29 was about clearing logs of a circle that is still in use, and it still stands.

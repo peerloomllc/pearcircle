@@ -42,6 +42,8 @@ const { isWriterKey, recordEncoding } = require('./lib/badEntry')
 const { shownText } = require('./lib/text')
 const { createInvites, newInvite, readInvite, circleMark, GRACE_MS: INVITE_GRACE_MS } = require('./invites')
 const { listInvites, lookupInvite, newcomerRow, newWatcherRow, memberState } = require('./lib/inviteRows')
+const { createMoves } = require('./moves')
+const { RULES_KEY, NEW_KEYS_CAP, readMoves, pickMove, peopleIn, copiedRowOk } = require('./lib/moveRows')
 const Protomux = require('protomux')
 const { signValue, verifyValue, verifyValueWithSigner } = require('./lib/sign')
 const { shouldAcceptSeederRow, buildSeederRevoke, buildSeederAdmission, buildSeederGone, sanitizeSeederNickname } = require('./lib/seederApply')
@@ -63,7 +65,7 @@ const { shouldAcceptWatcherRow, shouldAcceptWatcherRemovedRow, watcherActive, ch
 const { liveRecipientSet } = require('./lib/liveRecipients')
 const { isRemoved, someoneWasRemoved } = require('./lib/removedRows')
 const accountBackup = require('./lib/accountBackup')
-const { OWNER_V2_CAP, activeCoowners, isAuthorized, hasOwnerV2Cap, circleOwnerV2Ready, shouldAcceptCircleRow, shouldAcceptSignedRemovedRow, shouldAcceptCoownerRow } = require('./lib/ownerAuth')
+const { OWNER_V2_CAP, activeCoowners, isAuthorized, circleOwnerV2Ready, shouldAcceptCircleRow, shouldAcceptSignedRemovedRow, shouldAcceptCoownerRow } = require('./lib/ownerAuth')
 const { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, isUsablePosition, isUsablePlace, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M } = require('./lib/geofence')
 const geofencePersist = require('./lib/geofencePersist')
 const { shouldAppendLastSeen } = require('./lib/lastSeenGate')
@@ -229,12 +231,18 @@ let _invitesChanged = false // a circle changed since they were last looked thro
 // only circles with `rules: 2` do.
 const ONE_PERSON_LINKS = false
 const MAX_OPEN_LINKS = 10 // per person and circle
+let _moves = null // new keys for a circle, src/moves.js
+// Off: nobody can give a circle new keys. Phones still follow a change made before.
+const NEW_KEYS = true
+// What this version tells the others it can do, in its own member row.
+const MY_CAPS = [OWNER_V2_CAP, NEW_KEYS_CAP]
 // Extra lookups of a just-joined circle topic until the circle has a peer
 // (src/lib/lookAgain.js). Started by joinCircleTopic, stopped on leave,
 // rollback and swarm teardown.
 const _lookAgain = createLookAgain({
   getSwarm: () => _swarm,
-  hasPeer: (circleId) => (_circlePeers.get(circleId)?.size ?? 0) > 0,
+  // A phone that cannot write yet still has to find one that lets it.
+  hasPeer: (circleId) => (_circlePeers.get(circleId)?.size ?? 0) > 0 && _circleBases.get(circleId)?.writable !== false,
   mark: (name, extra) => mark(name, extra),
 })
 let _initialized = false
@@ -314,6 +322,11 @@ async function hydrateSeederLastSeen () {
 const _circlePeers = new Map()    // circleId → Set<remotePublicKeyHex>
 const _topicToCircle = new Map()  // topicHex → circleId
 const _circleBases = new Map()    // circleId → Autobase instance
+// Circles that got new keys, kept out of sight until everyone has switched
+// (src/moves.js). Nothing is written or shown for them.
+const _oldBases = new Map()       // circleId → Autobase instance
+// Those, and copies this phone does not use yet: applying their rows is silent.
+const _quietCircles = new Set()
 // Ephemeral live position (proposal 2026-06-04-lastseen-ephemeral, phase 1).
 // _liveLastSeen: circleId → Map<pubkeyHex, signed value> of the freshest fix
 // received over the live protomux channel (never persisted). _liveByCircle:
@@ -781,6 +794,19 @@ function persistClassification (circleId, placeId, classification, ts) {
 // Called during boot hydration, before _initialized flips (so before any
 // location:update is processed). Only fills a null slot; never clobbers an
 // in-session value, and ignores anything but a clean inside/outside.
+async function trackPlacesOf (circleId, base) {
+  try {
+    for await (const { value } of base.view.createReadStream({ gt: 'place:', lt: 'place:~' })) {
+      if (isLivePlace(value)) {
+        trackPlace(circleId, value)
+        await restorePersistedClassification(circleId, value.id)
+      }
+    }
+  } catch (e) {
+    console.warn('[bare] failed to enumerate places for', circleId, e?.message)
+  }
+}
+
 async function restorePersistedClassification (circleId, placeId) {
   if (!_localDb) return
   const state = _circlePlaces.get(circleId + '|' + placeId)
@@ -1205,7 +1231,7 @@ const handlers = {
       try {
         const existing = await base.view.get('member:' + ourKey)
         const joinedAt = existing?.value?.joinedAt ?? updatedAt
-        const memberValue = { pubkey: ourKey, displayName: trimmed, joinedAt, caps: [OWNER_V2_CAP], ...usedInvites(existing?.value), v: 1 }
+        const memberValue = { pubkey: ourKey, displayName: trimmed, joinedAt, caps: MY_CAPS, ...usedInvites(existing?.value), v: 1 }
         if (avatarValue) memberValue.avatar = avatarValue
         await base.append({
           type: 'put',
@@ -1259,7 +1285,7 @@ const handlers = {
       key: 'circle',
       value: signCircleRow({ id: circleId, name, ownerKey: ownerPublicKey, createdAt, encrypted: true, v: 1 }),
     })
-    const ownerMember = { pubkey: ownerPublicKey, displayName: profile.displayName, joinedAt: createdAt, caps: [OWNER_V2_CAP], v: 1 }
+    const ownerMember = { pubkey: ownerPublicKey, displayName: profile.displayName, joinedAt: createdAt, caps: MY_CAPS, v: 1 }
     if (profile.avatar) ownerMember.avatar = profile.avatar
     await base.append({
       type: 'put',
@@ -1441,7 +1467,8 @@ const handlers = {
     // Idempotent: if we already have a record (owner or member), return it
     // unchanged. The owner re-scanning their own invite must not be demoted
     // to 'member', and a member re-scanning the same invite is a no-op.
-    const existing = await _localDb.get('circles:joined:' + circleId)
+    const existing = await _localDb.get('circles:joined:' + _moves.lastOf(circleId))
+    if (existing && existing.value.circleId !== circleId) return { ...existing.value, alreadyJoined: true }
     if (existing) {
       // Rejoining with a fresh invite after being removed or leaving, before
       // the old record was cleaned up: count this as a new join so
@@ -1528,6 +1555,16 @@ const handlers = {
       _circlePeers.delete(circleId)
       _circleEncKeys.delete(circleId)
       throw new Error('this circle has been deleted by the owner')
+    }
+    // New keys went to the people in this circle at that time (src/moves.js).
+    const move = pickMove(await readMoves(base.view), circleRow?.value?.ownerKey)
+    if (move && !(b4a.toString(_identity.publicKey, 'hex') in move.sealed)) {
+      rollbackJoinTopic(circleId, circleKey)
+      try { await base.close() } catch {}
+      _circleBases.delete(circleId)
+      _circlePeers.delete(circleId)
+      _circleEncKeys.delete(circleId)
+      throw new Error('This link no longer works. Ask someone in the circle for a new one.')
     }
     // circleId-binding guard (proposal 2026-06-11). The founder wrote the
     // canonical id into the `circle` row at creation; if the invite's circleId
@@ -1633,6 +1670,9 @@ const handlers = {
           supersedePending: _supersedePending.has(circleId),
           // Owner / co-owner standing (proposal 2026-10-06-owner-continuity).
           owner: await readOwnerStandingForUi(circleId, base),
+          // Whether the owner can give the circle new keys, and whether someone
+          // was removed while it had none.
+          keys: { offered: NEW_KEYS, someoneRemoved: NEW_KEYS && snap.someoneRemoved },
         })
         // A repairing circle is "done enough" once its rebuilt base is
         // writable again (re-admitted as a writer == functional). Historical
@@ -1669,7 +1709,7 @@ const handlers = {
     const joinedAt = Date.now()
 
     const existing = await base.view.get('member:' + ourKey)
-    const memberValue = { pubkey: ourKey, displayName: dn, joinedAt, caps: [OWNER_V2_CAP], ...usedInvites(existing?.value), v: 1 }
+    const memberValue = { pubkey: ourKey, displayName: dn, joinedAt, caps: MY_CAPS, ...usedInvites(existing?.value), v: 1 }
     if (profile.avatar) memberValue.avatar = profile.avatar
     await base.append({
       type: 'put',
@@ -2256,7 +2296,8 @@ const handlers = {
       v: 1,
     }, _identity.secretKey)
     try {
-      await base.append({ type: 'put', key: 'left:' + ourKeyHex, value })
+      const op = { type: 'put', key: 'left:' + ourKeyHex, value }
+      await (_moves.frozen(circleId) ? _moves.write(circleId, op) : base.append(op))
     } catch (e) {
       _leavingCircles.delete(circleId)
       throw e
@@ -2298,6 +2339,28 @@ const handlers = {
     return { ok: true, pubkey }
   },
 
+  // Who comes along if the circle gets new keys now, for the question before it.
+  // `old` marks someone whose version does not follow, `remove` is who would go.
+  'circle:keys:plan': async ({ circleId, remove = null } = {}) => {
+    const base = _circleBases.get(circleId)
+    if (!base) throw new Error('unknown circle: ' + circleId)
+    const ourKeyHex = b4a.toString(_identity.publicKey, 'hex')
+    const people = (await peopleIn(base.view)).filter((p) => p.pubkey !== remove && p.pubkey !== ourKeyHex)
+    return { people: people.map((p) => ({ ...p, name: shownText(p.name) || p.pubkey.slice(0, 8) })) }
+  },
+
+  // Give the circle new keys, without `remove` if that is a member or a watching
+  // computer. `people` is who comes along, from circle:keys:plan.
+  'circle:keys:change': async ({ circleId, remove = null, people } = {}) => {
+    if (!NEW_KEYS) throw new Error('not available in this version')
+    const base = _circleBases.get(circleId)
+    if (!base) throw new Error('unknown circle: ' + circleId)
+    if (!Array.isArray(people)) throw new Error('people must be a list')
+    if (!base.writable) throw new Error('not yet a writer for this circle')
+    if (_degradedCircles.has(circleId)) throw new Error("This circle's data is stuck. Repair the circle and try again.")
+    return await _moves.change(circleId, { remove, people })
+  },
+
   // Appoint or revoke a co-owner (proposal 2026-10-06-owner-continuity).
   // The owner or any co-owner can do either, except to the owner identity.
   // Identity-signed, so it waits until the whole circle can apply it.
@@ -2313,6 +2376,7 @@ const handlers = {
     if (!standing.circle) throw new Error('circle metadata missing')
     if (standing.circle.deleted) throw new Error('this circle has been deleted')
     if (!standing.isOwner && !standing.isCoowner) throw new Error('only the owner or a co-owner can change co-owners')
+    if (standing.changing) throw new Error('This circle is getting new keys. Please try again in a moment.')
     if (!standing.ready) throw new Error('everyone in this circle needs the latest PearCircle first (waiting on ' + standing.waitingOn.join(', ') + ')')
     if (pubkey === standing.circle.ownerKey) throw new Error('the owner is already in charge of this circle')
     if (!(await base.view.get('member:' + pubkey))?.value) throw new Error('not a member of this circle')
@@ -2457,7 +2521,7 @@ const handlers = {
       gt: 'circles:joined:',
       lt: 'circles:joined:~',
     })) {
-      if (value) circles.push(value)
+      if (value && !value.movedTo) circles.push(withoutMove(value))
     }
     return { circles }
   },
@@ -2779,7 +2843,7 @@ const handlers = {
     // Independent of writable / the movement gate, so a read-only member and a
     // stationary-but-open app still share live position.
     for (const circleId of _circleBases.keys()) {
-      if (!getCircleSharing(circleId).enabled) continue
+      if (!getCircleSharing(circleId).enabled || _moves.frozen(circleId)) continue
       broadcastLive(circleId, value)
       // Persist the bounded last-known fix to our per-member core (slice 2a).
       // The offline fallback that will replace the Autobase write in phase 2;
@@ -3561,8 +3625,7 @@ function writePresenceToCircle (circleId, state, expiresAt = null, changeInvites
 // --- One-person invites (src/invites.js) ------------------------------------
 
 async function givesOnePersonLinks (circleId) {
-  if (ONE_PERSON_LINKS) return true
-  return (await _circleBases.get(circleId)?.view.get('circle'))?.value?.rules >= 2
+  return ONE_PERSON_LINKS || !!(await _circleBases.get(circleId)?.view.get(RULES_KEY))
 }
 
 async function saveMyInvites (circleId, change) {
@@ -3606,6 +3669,7 @@ async function joinWithOnePersonLink (link, invite) {
   if (invite.role !== 'watch' && _watchMode) throw new Error('This link is for a phone. Ask for a link for a desktop watcher.')
   for await (const { value } of _localDb.createReadStream({ gt: 'circles:joined:', lt: 'circles:joined:~' })) {
     if (!value?.bootstrap || circleMark(value.bootstrap) !== invite.circle) continue
+    if (value.movedTo) return { ...(await _localDb.get('circles:joined:' + _moves.lastOf(value.circleId))).value, alreadyJoined: true }
     const base = _circleBases.get(value.circleId)
     const inIt = _watchMode ? _watchStatus.get(value.circleId) !== 'removed' : base && !['left', 'removed'].includes(await memberState(base.view, b4a.toString(_identity.publicKey, 'hex')))
     if (inIt) return { ...value, alreadyJoined: true }
@@ -3638,17 +3702,23 @@ function openInvites () {
     active: async () => {
       const out = []
       for (const [circleId, base] of _circleBases) {
-        if (!base.writable || _degradedCircles.has(circleId)) continue
+        if (!base.writable || _degradedCircles.has(circleId) || _moves.frozen(circleId) || _moves.behind(circleId)) continue
+        if ((await memberState(base.view, ourKey)) !== 'in') continue
         for (const invite of await listInvites(base.view)) out.push({ ...invite, circleId })
       }
+      // Links from before new keys, to say that they no longer work.
+      for (const [circleId, base] of _oldBases) for (const invite of await listInvites(base.view)) out.push({ ...invite, circleId })
       return out
     },
-    lookup: async (circleId, id, identity) => lookupInvite(_circleBases.get(circleId).view, id, identity),
+    lookup: async (circleId, id, identity) => {
+      const base = _circleBases.get(circleId)
+      return base ? lookupInvite(base.view, id, identity) : { cancelled: true }
+    },
     admit: async (circleId, id, { identity, name }, role) => {
       const base = _circleBases.get(circleId)
       const row = role === 'watch'
         ? await newWatcherRow(base.view, { id, identity, label: normalizeWatcherLabel(name.slice(0, WATCHER_LABEL_MAX)) ?? 'Desktop watcher', addedBy: ourKey })
-        : await newcomerRow(base.view, { id, identity, name, addedBy: ourKey, caps: [OWNER_V2_CAP] })
+        : await newcomerRow(base.view, { id, identity, name, addedBy: ourKey, caps: MY_CAPS })
       const key = (role === 'watch' ? 'watcher:' : 'member:') + identity
       return await safeAppend(base, { type: 'put', key, value: signValue(row, _identity.secretKey) }, 'invite')
     },
@@ -3667,6 +3737,130 @@ function openInvites () {
     onJoined: (data) => send({ event: 'invite:joined', data }),
     onProgress: (data) => send({ event: 'invite:progress', data }),
     log: (step, extra) => mark('invite:' + step, extra),
+  })
+}
+
+// --- New keys for a circle (src/moves.js) -----------------------------------
+
+function openMoves () {
+  const ourKey = b4a.toString(_identity.publicKey, 'hex')
+  const settingsKeys = (circleId) => ['sharing:', 'pauses:', 'trips:sharing:'].map((k) => k + circleId)
+  return createMoves({
+    identity: _identity,
+    localDb: _localDb,
+    live: _circleBases,
+    old: _oldBases,
+    log: (step, extra) => mark('keys:' + step, extra),
+    app: {
+      watching: _watchMode,
+      newTarget: () => ({ circleId: generateCircleId(), circleKey: generateCircleKey(), encryptionKey: generateEncryptionKey() }),
+      validTarget: (t) => parseInvite(buildInvite({ ...t, inviterPublicKey: ourKey })).ok,
+      signCircleRow,
+      standing: async (circleId, base) => {
+        const standing = await ownerStanding(circleId, base)
+        if (!standing.circle) throw new Error('circle metadata missing')
+        if (standing.circle.deleted) throw new Error('this circle has been deleted')
+        assertCanManage({ ...standing, changing: false }, 'change the keys of')
+        return standing
+      },
+      online: (people) => [..._activeConns].some((conn) => people.includes(_connPubkey.get(conn))),
+      positions: (circleId) => {
+        const out = new Map()
+        const from = [circleId, ..._moves.awayFrom(circleId).map(([oldId]) => oldId)]
+        const fixes = from.flatMap((id) => [..._lastKnownCache.get(id)?.values() ?? [], ..._liveLastSeen.get(id)?.values() ?? []])
+        if (_selfLastSeen && getCircleSharing(circleId).enabled) fixes.push(_selfLastSeen)
+        for (const fix of fixes) if (!(out.get(fix.pubkey)?.ts >= fix.ts)) out.set(fix.pubkey, fix)
+        return out
+      },
+      openCopy: async ({ circleId, bootstrap, encryptionKey, rebuildGen }) => {
+        _quietCircles.add(circleId)
+        _circleEncKeys.set(circleId, encryptionKey)
+        // As in circle:join: a phone that holds nothing of it gets a new writer key.
+        if (rebuildGen === undefined) {
+          const first = _store.get({ key: b4a.from(bootstrap, 'hex'), active: false })
+          await first.ready()
+          rebuildGen = !first.writable && first.length === 0 ? Date.now() : 0
+          await first.close()
+          if (rebuildGen) await _localDb.put('lastknownSelfName:' + circleId, 'self:' + rebuildGen)
+        }
+        return { base: await buildCircleAutobase(circleId, bootstrap, encryptionKey, rebuildGen), rebuildGen }
+      },
+      dropCopy: async (target, base) => {
+        rollbackJoinTopic(target.circleId, target.circleKey)
+        const logs = await circleLogs(target.circleId, { ...target, bootstrap: b4a.toString(base.key, 'hex') }, base)
+        await base.close()
+        _quietCircles.delete(target.circleId)
+        _circlePeers.delete(target.circleId)
+        _circleEncKeys.delete(target.circleId)
+        await _localDb.del('lastknownSelfName:' + target.circleId)
+        if (logs.length) await _localDb.put('erase:' + target.circleId, logs)
+        await eraseLeftCircle(target.circleId, logs)
+      },
+      joinTopic: ({ circleId, circleKey }) => joinCircleTopic(circleId, circleKey),
+      // Nothing more goes out in this circle, and nobody is let in.
+      silence: (circleId) => {
+        closeCircleChannels(circleId)
+        for (const perConn of _memberAdmissionChannels.values()) perConn.delete(circleId)
+        liveChannelDropCircle(circleId)
+      },
+      open: openPairChannelsForCircle,
+      copySettings: async (from, to) => {
+        const keys = settingsKeys(from)
+        const batch = _localDb.batch()
+        for (const [i, key] of settingsKeys(to).entries()) {
+          const row = await _localDb.get(keys[i])
+          if (row) await batch.put(key, row.value)
+        }
+        const prefix = 'geofence:' + from + ':'
+        for await (const { key, value } of _localDb.createReadStream({ gt: prefix, lt: prefix + '~' })) {
+          await batch.put('geofence:' + to + ':' + key.slice(prefix.length), value)
+        }
+        await batch.flush()
+        const sharing = _circleSharing.get(from)
+        if (sharing) {
+          _circleSharing.set(to, { ...sharing, expiryTimer: null })
+          armCircleExpiryTimer(to)
+        }
+        for (const { circleId, placeId, kind, ts } of [..._pendingTransitions.values()]) if (circleId === from) enqueuePendingTransition(to, placeId, kind, ts)
+      },
+      // The circle goes out of sight. Its base stays open for the others.
+      retire: (circleId) => {
+        _quietCircles.add(circleId)
+        invalidateCircleView(circleId)
+        const sharing = _circleSharing.get(circleId)
+        if (sharing?.expiryTimer) clearTimeout(sharing.expiryTimer)
+        _circleSharing.delete(circleId)
+        for (const map of [_circlePlaces, _lastAppendedKind, _pendingTransitions]) {
+          for (const key of [...map.keys()]) if (key.startsWith(circleId + '|')) map.delete(key)
+        }
+        schedulePushRegionsToShell()
+      },
+      enter: async (circleId, base) => {
+        _quietCircles.delete(circleId)
+        invalidateCircleView(circleId)
+        await trackPlacesOf(circleId, base)
+        openPairChannelsForCircle(circleId, base)
+        for (const conn of _activeConns) {
+          if ((await memberState(base.view, _connPubkey.get(conn))) === 'in') addCirclePeer(circleId, conn)
+        }
+        const circle = (await base.view.get('circle')).value
+        if (circle.deleted) send({ event: 'circle:deleted', data: { circleId, circleName: shownText(circle.name) || 'Circle', deletedAt: circle.deletedAt } })
+        repushFollowedSeeders().catch(() => {})
+      },
+      writePresence: async (circleId) => {
+        const { enabled, expiresAt } = getCircleSharing(circleId)
+        const state = enabled ? 'visible' : 'muted'
+        const row = (await _circleBases.get(circleId).view.get('presence:' + ourKey))?.value
+        if ((row?.state ?? 'visible') !== state || (row?.expiresAt ?? null) !== expiresAt) await writePresenceToCircle(circleId, state, expiresAt)
+      },
+      removed: (circleId) => {
+        _localDb.get('circles:joined:' + circleId).then((record) => {
+          send({ event: 'circle:removed-self', data: { circleId, circleName: shownText(record?.value?.name) || 'Circle' } })
+        })
+      },
+      forget: tearDownCircleLocally,
+      moved: (data) => send({ event: 'circle:moved', data: { ...data, name: shownText(data.name) } }),
+    },
   })
 }
 
@@ -4414,9 +4608,9 @@ async function handleRegionEvent (kind, id, ts) {
   if (typeof id !== 'string') return { ok: false, reason: 'invalid_id' }
   const sep = id.indexOf('|')
   if (sep < 0) return { ok: false, reason: 'invalid_id_shape' }
-  const circleId = id.slice(0, sep)
+  const circleId = _moves.lastOf(id.slice(0, sep))
   const placeId = id.slice(sep + 1)
-  const state = _circlePlaces.get(id)
+  const state = _circlePlaces.get(circleId + '|' + placeId)
   if (!state) return { ok: false, reason: 'unknown_place' }
   const result = applyRegionEvent(state.lastClassification, kind)
   if (result.deduped) return { ok: true, deduped: true }
@@ -4525,6 +4719,7 @@ const _viewGen = new Map() // circleId → number
 
 function invalidateCircleView (circleId) {
   _invitesChanged = true
+  _moves?.soon()
   _viewGen.set(circleId, (_viewGen.get(circleId) || 0) + 1)
   _viewSnapshotCache.delete(circleId)
   if (_liveRecipients.has(circleId)) scheduleLiveRecipientsRefresh(circleId)
@@ -4619,7 +4814,8 @@ async function readCircleView (circleId, base) {
   const supersedes = []
   const weWereRemoved = await isRemoved(view, b4a.toString(_identity.publicKey, 'hex'))
   for await (const { value } of view.createReadStream({ gt: 'supersede:', lt: 'supersede:~' })) {
-    if (!weWereRemoved && value && typeof value.newCircleId === 'string' && typeof value.invite === 'string') {
+    // A row with envelopes needs no tap (src/moves.js).
+    if (!weWereRemoved && value && !value.sealed && typeof value.newCircleId === 'string' && typeof value.invite === 'string') {
       supersedes.push({
         newCircleId: value.newCircleId,
         name: shownText(value.name),
@@ -4643,6 +4839,7 @@ async function readCircleView (circleId, base) {
   }
   watchers.sort((a, b) => a.ts - b.ts)
   const result = {
+    someoneRemoved: await someoneWasRemoved(view),
     circle: circleRow?.value ? { ...circleRow.value, name: shownText(circleRow.value.name) } : null,
     members,
     lastSeen,
@@ -4688,12 +4885,32 @@ async function snapshotCircle (circleId, base) {
   // the cache for a later poll (slice 2a). Non-blocking — never awaited here.
   refreshPeerLastKnown(circleId).catch(() => {})
   const withCore = mergeLiveLastSeen(v.lastSeen, _lastKnownCache.get(circleId), allowedMemberKeys)
-  const mergedLastSeen = mergeLiveLastSeen(withCore, _liveLastSeen.get(circleId), allowedMemberKeys)
+  let mergedLastSeen = mergeLiveLastSeen(withCore, _liveLastSeen.get(circleId), allowedMemberKeys)
+  // Someone whose phone still has the old keys: what they last sent there.
+  const presence = { ...v.presence }
+  const notHere = new Set()
+  for (const [oldId, people] of _moves.awayFrom(circleId)) {
+    const old = await readCircleView(oldId, _oldBases.get(oldId))
+    const away = new Set([...people].filter((p) => allowedMemberKeys.has(p)))
+    refreshPeerLastKnown(oldId).catch(() => {})
+    mergedLastSeen = mergeLiveLastSeen(mergedLastSeen, new Map(Object.entries(old.lastSeen)), away)
+    mergedLastSeen = mergeLiveLastSeen(mergedLastSeen, _lastKnownCache.get(oldId), away)
+    for (const p of away) {
+      notHere.add(p)
+      if (old.presence[p]?.setAt > (presence[p]?.setAt ?? 0)) presence[p] = old.presence[p]
+    }
+  }
   return {
     circle: v.circle,
     members: v.members,
     lastSeen: mergedLastSeen,
-    presence: v.presence,
+    presence,
+    // New keys (src/moves.js): being changed now, changed without us, and who
+    // has not switched yet.
+    changingKeys: _moves.frozen(circleId),
+    leftBehind: _moves.behind(circleId),
+    someoneRemoved: v.someoneRemoved,
+    notHere: [...notHere],
     places: v.places,
     transitions: v.transitions,
     supersedes: v.supersedes,
@@ -4777,6 +4994,7 @@ function rollbackJoinTopic (circleId, circleKey) {
 // appended and given a brief replication window. Idempotent — repeated
 // calls on an already-cleaned-up circle are no-ops.
 async function tearDownCircleLocally (circleId) {
+  await _moves.drop(circleId)
   // Leave finished (or circle otherwise gone): drop the resurrection
   // guard so a later rejoin of the same circleId can publish a member
   // row again. Harmless no-op for teardown paths that never set it.
@@ -4794,12 +5012,14 @@ async function tearDownCircleLocally (circleId) {
       }
     } catch (e) { console.warn('[bare] swarm leave failed', e?.message) }
   }
-  const base = _circleBases.get(circleId)
+  const base = _circleBases.get(circleId) ?? _oldBases.get(circleId)
   const logs = await circleLogs(circleId, record?.value, base)
   if (base) {
     try { await base.close() } catch (e) { console.warn('[bare] base close failed', e?.message) }
     _circleBases.delete(circleId)
+    _oldBases.delete(circleId)
   }
+  _quietCircles.delete(circleId)
   _circlePeers.delete(circleId)
   // Close the per-circle pair/admission/live Protomux channels on every
   // active connection, then drop their registry entries. Without this an
@@ -5043,11 +5263,16 @@ async function emitMemberLeft (view, circleId, pubkey, leftTs) {
   } catch (e) { console.warn('[bare] member:left emit failed', e?.message) }
 }
 
+// A joined circle without what src/moves.js keeps in it for this phone.
+function withoutMove ({ followed, ignored, moving, movedFrom, carry, removeToo, removed, copied, ...record }) {
+  return record
+}
+
 // What goes in an account backup: identity, profile and every joined circle.
 async function readAccountForBackup () {
   const circles = []
   for await (const { value } of _localDb.createReadStream({ gt: 'circles:joined:', lt: 'circles:joined:~' })) {
-    if (value && value.circleId) circles.push(value)
+    if (value && value.circleId && !value.movedTo) circles.push(withoutMove(value))
   }
   const profile = (await _localDb.get('profile'))?.value || null
   return {
@@ -5077,12 +5302,16 @@ async function ownerStanding (circleId, base) {
   const ourKey = b4a.toString(_identity.publicKey, 'hex')
   const circle = (await base.view.get('circle'))?.value || null
   const coowners = await readCoowners(base.view)
-  const viaBootstrap = !!(base.local && b4a.equals(base.local.key, base.key))
+  // In a circle with new keys, having made the copy gives no rights, and only
+  // versions that know the owner rules can be in it.
+  const newRules = !!(await base.view.get(RULES_KEY))
+  const viaBootstrap = !newRules && !!(base.local && b4a.equals(base.local.key, base.key))
   const authorized = isAuthorized(ourKey, { ownerKey: circle?.ownerKey, coowners })
   const { members } = await readCircleView(circleId, base)
-  const { ready, waitingOn } = circleOwnerV2Ready(members)
+  const { ready, waitingOn } = newRules ? { ready: true, waitingOn: [] } : circleOwnerV2Ready(members)
   return {
     circle,
+    changing: _moves.frozen(circleId),
     ourKey,
     coowners,
     viaBootstrap,
@@ -5112,6 +5341,7 @@ async function readOwnerStandingForUi (circleId, base) {
 
 // Throws the user-facing reason when we may not act as an owner here.
 function assertCanManage (standing, verb) {
+  if (standing.changing) throw new Error('This circle is getting new keys. Please try again in a moment.')
   if (standing.canManage) return
   if (!standing.isOwner && !standing.isCoowner) throw new Error('only the owner or a co-owner can ' + verb + ' this circle')
   throw new Error('everyone in this circle needs the latest PearCircle first (waiting on ' + standing.waitingOn.join(', ') + ')')
@@ -5125,8 +5355,16 @@ function signCircleRow (value) {
   return signValue({ ...rest, by: b4a.toString(_identity.publicKey, 'hex'), updatedAt: Date.now() }, _identity.secretKey)
 }
 
-async function applyCircleNodes (nodes, view, base, circleId) {
-  const bootstrapHex = b4a.toString(base.key, 'hex')
+async function applyCircleNodes (nodes, view, base, ownId) {
+  const circleId = _quietCircles.has(ownId) ? null : ownId
+  // The circle a notice about this person names. Someone who still has the old
+  // keys is only heard of in the old circle.
+  const noticeIn = (pubkey) => circleId ?? _moves?.noticeFor(ownId, pubkey) ?? null
+  const creatorHex = b4a.toString(base.key, 'hex')
+  // A circle with new keys begins with a copy (src/lib/moveRows.js). After that,
+  // having made the copy gives no rights.
+  let rules = (await view.get(RULES_KEY))?.value ?? null
+  let bootstrapHex = rules ? null : creatorHex
   let weJustBecameWritable = false
   for (const node of nodes) {
     const op = node.value
@@ -5144,6 +5382,22 @@ async function applyCircleNodes (nodes, view, base, circleId) {
     }
 
     if (op.type === 'put' && typeof op.key === 'string') {
+      const byCreator = b4a.toString(node.from.key, 'hex') === creatorHex
+      if (byCreator && !rules && op.key === 'circle' && op.value?.rules === 2 && !(await view.get('circle'))) {
+        rules = { v: 2, founding: true }
+        bootstrapHex = null
+        await view.put(RULES_KEY, rules)
+        await view.put('circle', op.value)
+        continue
+      }
+      if (byCreator && rules?.founding) {
+        if (op.key === 'circle') {
+          rules = { v: 2 }
+          await view.put(RULES_KEY, rules)
+          await view.put('circle', op.value)
+        } else if (copiedRowOk(op.key, op.value)) await view.put(op.key, op.value)
+        continue
+      }
       // `circle`: owner-write only — bootstrap writer authored or ignored.
       // The optional `deleted: true, deletedAt` shape (proposal amendment
       // 2026-05-07) is the owner's tear-down tombstone. We pass it through
@@ -5440,13 +5694,14 @@ async function applyCircleNodes (nodes, view, base, circleId) {
             typeof incoming.ts === 'number' &&
             Date.now() - incoming.ts <= TRANSITION_FRESHNESS_MS
           try {
-            if (fresh && circleId) {
+            const shownIn = noticeIn(incoming.pubkey)
+            if (fresh && shownIn) {
               const memberRow = await view.get('member:' + incoming.pubkey)
               const placeRow = await view.get('place:' + incoming.placeId)
               const placeDeleted = !!(placeRow?.value && isDeleted(placeRow.value))
               if (!placeDeleted) {
                 send({ event: 'transition:applied', data: {
-                  circleId,
+                  circleId: shownIn,
                   transition: incoming,
                   displayName: shownText(memberRow?.value?.displayName) || incoming.pubkey.slice(0, 8),
                   placeName: shownText(placeRow?.value?.name) || 'a place',
@@ -5478,8 +5733,9 @@ async function applyCircleNodes (nodes, view, base, circleId) {
           try {
             const v = op.value
             const ourKeyHex = _identity && b4a.toString(_identity.publicKey, 'hex')
+            const shownIn = noticeIn(v?.pubkey)
             if (
-              circleId && v && v.deleted !== true &&
+              shownIn && v && v.deleted !== true &&
               typeof v.pubkey === 'string' &&
               typeof v.endTs === 'number' &&
               typeof v.distanceMeters === 'number' &&
@@ -5510,7 +5766,7 @@ async function applyCircleNodes (nodes, view, base, circleId) {
                 await markTripNotified(op.key)
                 const memberRow = await view.get('member:' + author)
                 send({ event: 'peerTrip:completed', data: {
-                  circleId,
+                  circleId: shownIn,
                   authorPubkey: author,
                   displayName: shownText(memberRow?.value?.displayName) || author.slice(0, 8),
                   distanceMeters: v.distanceMeters,
@@ -5641,7 +5897,7 @@ async function applyCircleNodes (nodes, view, base, circleId) {
   // the next circles:getAll poll rebuilds it (storage/sync audit 2026-06-22).
   // circleId is passed by every apply wrapper; fall back to a base match so a
   // future caller that omits it can't leave the cache silently stale.
-  let cid = circleId
+  let cid = ownId
   if (!cid) for (const [c, b] of _circleBases) { if (b === base) { cid = c; break } }
   invalidateCircleView(cid)
 }
@@ -5692,23 +5948,24 @@ async function autoAppendMemberRow (circleId) {
       // The member who let us in wrote this row. Make it our own, with our photo.
       if (existing.value.addedBy) {
         const { avatar, displayName } = await readProfileForMemberRow(ourKey)
-        const value = { pubkey: ourKey, displayName, joinedAt: existing.value.joinedAt, caps: [OWNER_V2_CAP], ...usedInvites(existing.value), v: 1 }
+        const value = { pubkey: ourKey, displayName, joinedAt: existing.value.joinedAt, caps: MY_CAPS, ...usedInvites(existing.value), v: 1 }
         if (avatar) value.avatar = avatar
         await safeAppend(base, { type: 'put', key: 'member:' + ourKey, value }, 'member')
         return
       }
-      // Upgraded from a version without the owner-v2 cap: advertise it once,
+      // Upgraded from a version without one of these caps: advertise it once,
       // keeping joinedAt so nobody gets a "joined" notice (proposal
       // 2026-10-06-owner-continuity).
-      if (!hasOwnerV2Cap(existing.value)) {
-        const caps = Array.isArray(existing.value.caps) ? existing.value.caps : []
-        await safeAppend(base, { type: 'put', key: 'member:' + ourKey, value: { ...existing.value, caps: [...caps, OWNER_V2_CAP] } }, 'member')
+      const caps = Array.isArray(existing.value.caps) ? existing.value.caps : []
+      const added = MY_CAPS.filter((c) => !caps.includes(c))
+      if (added.length) {
+        await safeAppend(base, { type: 'put', key: 'member:' + ourKey, value: { ...existing.value, caps: [...caps, ...added] } }, 'member')
       }
       return
     }
   }
   const profile = await readProfileForMemberRow(ourKey)
-  const memberValue = { pubkey: ourKey, displayName: profile.displayName, joinedAt: Date.now(), caps: [OWNER_V2_CAP], ...usedInvites(existing?.value), v: 1 }
+  const memberValue = { pubkey: ourKey, displayName: profile.displayName, joinedAt: Date.now(), caps: MY_CAPS, ...usedInvites(existing?.value), v: 1 }
   if (profile.avatar) memberValue.avatar = profile.avatar
   if (unhide) memberValue.rejoin = 'unhide'
   if (await safeAppend(base, { type: 'put', key: 'member:' + ourKey, value: memberValue }, 'member')) {
@@ -5766,7 +6023,7 @@ async function buildCircleAutobase (circleId, bootstrapHex, encryptionKeyHex, re
     valueEncoding: recordEncoding,
   }
   if (encryptionKeyHex) baseOpts.encryptionKey = b4a.from(encryptionKeyHex, 'hex')
-  const base = newGuardedBase(ns, b4a.from(bootstrapHex, 'hex'), baseOpts)
+  const base = newGuardedBase(ns, bootstrapHex ? b4a.from(bootstrapHex, 'hex') : null, baseOpts)
   await base.ready()
   attachConflictListeners(base, circleId)
   // Fresh mount, fresh append health: the first append against it has to wait
@@ -6433,6 +6690,7 @@ function resumeSeederReplication (pubkey) {
 }
 
 function openPairChannelsForCircle (circleId, base) {
+  if (_moves.frozen(circleId)) return
   let opened = 0
   for (const conn of _activeConns) {
     const ch = setupPairChannel({
@@ -6467,6 +6725,11 @@ function setupLiveChannelFor (conn, circleId) {
     mark,
     getOutgoing: () => (getCircleSharing(circleId).enabled && liveRecipientAllowed(circleId, conn) ? _selfLastSeen : null),
     onPosition: (value) => { handleLivePosition(circleId, value).catch(() => {}) },
+    // So that it can open again once they have the circle too.
+    onClose: () => {
+      const byConn = _liveByCircle.get(circleId)
+      if (handle && byConn?.get(conn) === handle.send) byConn.delete(conn)
+    },
   })
   if (!handle) return
   trackCircleChannel(circleId, handle.channel)
@@ -6481,7 +6744,7 @@ function registerLiveNotify (conn) {
     if (!id) return
     let circleIdStr
     try { circleIdStr = b4a.toString(id) } catch { return }
-    if (!_circleBases.has(circleIdStr)) return
+    if (!_circleBases.has(circleIdStr) || _moves.frozen(circleIdStr)) return
     if (liveChannelHas(circleIdStr, conn)) return // already open
     setupLiveChannelFor(conn, circleIdStr)
   })
@@ -6528,7 +6791,14 @@ async function handleWatcherHello (circleId, msg, remotePublicKey) {
 // call site. In watch mode we send a hello (in place of the writerHello) until
 // our watcher: row lands or a member removes us.
 function watcherPairOpts (circleId) {
-  const opts = { onWatcherHello: (msg, remote) => handleWatcherHello(circleId, msg, remote) }
+  const opts = {
+    onWatcherHello: (msg, remote) => handleWatcherHello(circleId, msg, remote),
+    // In a circle with new keys only someone on the member list can write.
+    mayAdd: async (identity) => {
+      const { view } = _circleBases.get(circleId)
+      return !(await view.get(RULES_KEY)) || (await memberState(view, identity)) === 'in'
+    },
+  }
   if (_watchMode) {
     opts.getWatcherHello = () => {
       if ((_watchStatus.get(circleId) || 'pending') !== 'pending') return null
@@ -6784,7 +7054,7 @@ function diagLastKnown (circleId, pubkey, event, extra = {}, force = false) {
 }
 
 async function refreshPeerLastKnown (circleId) {
-  const base = _circleBases.get(circleId)
+  const base = _circleBases.get(circleId) ?? _oldBases.get(circleId)
   if (!base) return
   const ourKey = b4a.toString(_identity.publicKey, 'hex')
   const encKey = await circleEncKeyHex(circleId)
@@ -7168,7 +7438,7 @@ function registerPairNotify (conn) {
     if (!id) return
     let circleIdStr
     try { circleIdStr = b4a.toString(id) } catch { return }
-    const base = _circleBases.get(circleIdStr)
+    const base = _moves.frozen(circleIdStr) ? null : _circleBases.get(circleIdStr)
     if (!base) {
       mark('pair:remote-open-no-base', { cid: circleIdStr.slice(0, 8) })
       return
@@ -7200,7 +7470,7 @@ async function collectSeedInvites () {
     gt: 'circles:joined:',
     lt: 'circles:joined:~',
   })) {
-    if (!value || !value.circleId) continue
+    if (!value || !value.circleId || value.movedTo) continue
     if (!value.encryptionKey) { skipped++; continue }
     const { circleId, name, circleKey, bootstrap } = value
     let viewRow = null
@@ -8093,6 +8363,7 @@ async function onSwarmConnection (conn, info) {
   // when both sides open the same protocol+id, and unmatched channels
   // don't affect corestore replication.
   for (const [circleId, base] of _circleBases) {
+    if (_moves.frozen(circleId)) continue
     const ch = setupPairChannel({
       conn,
       circleId,
@@ -8152,7 +8423,7 @@ async function onSwarmConnection (conn, info) {
     for (const topicBuf of info.topics) {
       const topicHex = b4a.toString(topicBuf, 'hex')
       const circleId = _topicToCircle.get(topicHex)
-      if (circleId) matchedCircleIds.push(circleId)
+      if (circleId) matchedCircleIds.push(_moves.lastOf(circleId))
     }
   } else {
     for (const circleId of _circleBases.keys()) matchedCircleIds.push(circleId)
@@ -8811,6 +9082,7 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
   // this same DHT and gets this wrapper back, so seeder dials are not wrapped twice.
   _swarm.dht = relayingDht(_swarm.dht, { useRelay: () => _useRelay, relayKey: RELAY_PUBLIC_KEY })
   _invites = openInvites()
+  _moves = openMoves()
   _swarm.on('connection', onSwarmConnection)
   mark('init:swarm-created', { relay: _useRelay && !!RELAY_PUBLIC_KEY })
 
@@ -8883,13 +9155,17 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
     if (value.bootstrap) {
       const rebuildGen = typeof value.rebuildGen === 'number' ? value.rebuildGen : 0
       try {
-        await mountCircleAutobase(value.circleId, value.bootstrap, value.encryptionKey, { rebuildGen })
+        if (value.movedTo) {
+          _quietCircles.add(value.circleId)
+          _oldBases.set(value.circleId, await buildCircleAutobase(value.circleId, value.bootstrap, value.encryptionKey, rebuildGen))
+        } else await mountCircleAutobase(value.circleId, value.bootstrap, value.encryptionKey, { rebuildGen })
       } catch (e) {
         console.warn('[bare] failed to mount circle', value.circleId, e?.message)
       }
     }
     if (value.circleKey) joinCircleTopic(value.circleId, value.circleKey)
   }
+  await _moves.start()
   mark('init:circles-mounted', { count: _circleBases.size })
 
   // Heal any last-known tip this device published in the clear before the
@@ -8927,18 +9203,7 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
   // completes before any location:update is processed.
   _circlePlaces.clear()
   _lastAppendedKind.clear()
-  for (const [circleId, base] of _circleBases) {
-    try {
-      for await (const { value } of base.view.createReadStream({ gt: 'place:', lt: 'place:~' })) {
-        if (isLivePlace(value)) {
-          trackPlace(circleId, value)
-          await restorePersistedClassification(circleId, value.id)
-        }
-      }
-    } catch (e) {
-      console.warn('[bare] failed to enumerate places for', circleId, e?.message)
-    }
-  }
+  for (const [circleId, base] of _circleBases) await trackPlacesOf(circleId, base)
 
   // Sweep: for every circle where we're a writer, make sure our member
   // row exists. Catches the case where we became writable while the app
@@ -9055,6 +9320,9 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
   _activeHandlers = handlers
   _initialized = true
   mark('init:done', { circles: _circleBases.size })
+  _moves.soon()
+  // Also without news from others: the wait for them has an end.
+  setInterval(() => _moves.soon(), 60 * 1000)
 
   startPeerloomSeeding()
 

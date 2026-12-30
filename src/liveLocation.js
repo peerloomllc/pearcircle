@@ -25,8 +25,9 @@ const LIVE_PROTOCOL = 'pearcircle/live/1'
 // Open a live-location channel on `conn` for `circleId`.
 //   getOutgoing() -> the local signed value to send on open (or null to skip)
 //   onPosition(value) -> called with each received value (caller verifies+gates)
+//   onClose() -> the channel closed, also when the other side has no such circle yet
 // Returns { channel, send(value): boolean } or null if the channel can't open.
-function setupLiveChannel ({ conn, circleId, getOutgoing, onPosition, mark }) {
+function setupLiveChannel ({ conn, circleId, getOutgoing, onPosition, onClose, mark }) {
   const mux = Protomux.from(conn)
   const cidShort = circleId.slice(0, 8)
   const trace = (name, extra) => { if (typeof mark === 'function') try { mark(name, { cid: cidShort, ...(extra || {}) }) } catch {} }
@@ -42,7 +43,7 @@ function setupLiveChannel ({ conn, circleId, getOutgoing, onPosition, mark }) {
       const cur = typeof getOutgoing === 'function' ? getOutgoing() : null
       if (cur) { try { posMsg.send(cur) } catch (e) { trace('live:open-send-failed', { err: e?.message }) } }
     },
-    onclose () { trace('live:onclose') },
+    onclose () { trace('live:onclose'); if (onClose) onClose() },
   })
   if (!channel) { trace('live:create-failed'); return null }
 

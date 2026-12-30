@@ -148,6 +148,12 @@ async function persistMutes() {
   try { await AsyncStorage.setItem(MUTES_KEY, JSON.stringify([..._mutes])) } catch {}
 }
 
+// A circle got new keys and with them a new id. Its places keep theirs.
+async function moveMutes({ from, to }: { from: string, to: string }) {
+  for (const k of [..._mutes]) if (k.startsWith(from + ':')) { _mutes.delete(k); _mutes.add(muteKey(to, k.slice(from.length + 1))) }
+  await persistMutes()
+}
+
 async function setMute(circleId: string, placeId: string, muted: boolean) {
   if (typeof circleId !== 'string' || typeof placeId !== 'string') return
   const k = muteKey(circleId, placeId)
@@ -998,6 +1004,7 @@ function registerNativeActionHandlers() {
   onEvent('watcher:added', (data) => { fireWatcherAddedNotification(data) })
   onEvent('member:left', (data) => { fireMembershipNotification(data, 'memberLeft') })
   onEvent('batteryAlert:low', (data) => { fireBatteryAlertNotification(data) })
+  onEvent('circle:moved', moveMutes)
   // Keep the local trip-notification-enabled cache fresh so headless trip
   // notifications respect the toggle. The UI forwarding is separate in Index.
   onEvent('tripNotifications:changed', (data) => {
@@ -1301,6 +1308,7 @@ export default function Index() {
       onEvent('sharing:changed', (data) => emitEvent('sharing:changed', data)),
       onEvent('invite:joined', (data) => emitEvent('invite:joined', data)),
       onEvent('invite:progress', (data) => emitEvent('invite:progress', data)),
+      onEvent('circle:moved', (data) => emitEvent('circle:moved', data)),
       onEvent('circle:deleted', (data) => emitEvent('circle:deleted', data)),
       onEvent('circle:removed-self', (data) => emitEvent('circle:removed-self', data)),
       onEvent('tripNotifications:changed', (data) => emitEvent('tripNotifications:changed', data)),

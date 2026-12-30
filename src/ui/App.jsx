@@ -676,6 +676,15 @@ export function App () {
       setView({ name: 'home', selectCircle: circleId })
       setSheet((prev) => (prev?.name === 'join' ? null : prev))
     })
+    // The circle got new keys and with them a new id.
+    pear.on('circle:moved', ({ from, to }) => {
+      // A backup from before it no longer brings the circle back for good.
+      try {
+        localStorage.setItem('pc:keysChangedAt', String(Date.now()))
+        localStorage.removeItem('pc:backupBannerSnoozeUntil')
+      } catch {}
+      setView((prev) => (prev.selectCircle === from ? { ...prev, selectCircle: to } : prev))
+    })
     // Notification taps from the shell route here so any current view
     // (Profile, Join, etc.) gets superseded by home with focus state.
     // seq forces a new prop reference even on repeat-taps of the same
@@ -1754,7 +1763,7 @@ function InviteShareView ({ circleId, circleName, onClose }) {
             ? 'Open this link in the PearCircle desktop app. It will see everyone on the map but never share a location of its own. Everyone in the circle is told when it joins, and anyone can remove it.'
             : 'Share the QR code or paste the link to invite someone to this circle.'}</p>
           <p style={s.hint}>{!result.id
-            ? 'Anyone with this link can join until you recreate the circle.'
+            ? 'Anyone with this link can join until the circle gets new keys.'
             : `Works for one ${role === 'watch' ? 'computer' : 'person'}, until ${untilLabel(result.expiresAt)}.`}</p>
           <QrImage text={result.invite} />
           <textarea style={s.inviteBox} readOnly value={result.invite} onFocus={(e) => e.target.select()} />
@@ -2566,6 +2575,9 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
   const [backupBannerSnoozed, setBackupBannerSnoozed] = useState(() => {
     try { return Date.now() < Number(localStorage.getItem('pc:backupBannerSnoozeUntil') || 0) } catch { return false }
   })
+  const [keysChangedAt, setKeysChangedAt] = useState(() => {
+    try { return Number(localStorage.getItem('pc:keysChangedAt') || 0) } catch { return 0 }
+  })
   const snoozeBackupBanner = () => {
     try { localStorage.setItem('pc:backupBannerSnoozeUntil', String(Date.now() + BACKUP_REMINDER_MS)) } catch {}
     setBackupBannerSnoozed(true)
@@ -2687,6 +2699,12 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
       // Repair lifecycle: refresh promptly so the needs-repair / Repairing...
       // banners flip without waiting for the next ~3s poll.
       pear.on('circle:degraded', refresh),
+      pear.on('circle:moved', ({ from, to }) => {
+        setSelectedCircleId((prev) => (prev === from ? to : prev))
+        setKeysChangedAt(Date.now())
+        setBackupBannerSnoozed(false)
+        refresh()
+      }),
       pear.on('circle:repairing', refresh),
       pear.on('circle:repaired', refresh),
       pear.on('ready', refresh),
@@ -2925,7 +2943,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
   const repairBannerEligible = !repairBannerDismissed && needRepairCircles.length > 0
   const syncBannerEligible = syncFailCount >= SYNC_FAIL_BANNER_THRESHOLD && !syncBannerDismissed
   const backupBannerEligible = backupStatus != null && circles.length > 0 && !backupBannerSnoozed &&
-    (!lastBackupAt(backupStatus) || Date.now() - lastBackupAt(backupStatus) > BACKUP_REMINDER_MS)
+    (!lastBackupAt(backupStatus) || Date.now() - lastBackupAt(backupStatus) > BACKUP_REMINDER_MS || (!backupStatus.enabled && lastBackupAt(backupStatus) < keysChangedAt))
   const topBanner = tourActive || WATCH_ONLY ? null
     : permissionBannerEligible ? 'permission'
     : batteryBannerEligible ? 'battery'
@@ -3697,6 +3715,12 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
         )
       })()}
 
+      {activeCircles.some((c) => c.leftBehind) && (
+        <div style={s.emptyHint}>
+          {activeCircles.filter((c) => c.leftBehind).map((c) => c.circle?.name || 'A circle').join(', ')} got new keys without this phone. Ask someone in it for a new invite.
+        </div>
+      )}
+
       {selectedMember && memberSheetVisible && (
         <MemberDetailSheet
           member={selectedMember}
@@ -3716,6 +3740,9 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
             })
             if (!r?.ok) throw new Error(r?.error || 'Could not change co-owner')
           }}
+          notHere={isSingleCircle && !!activeCircles[0]?.notHere?.includes(selectedPubkey)}
+          newKeysFor={ownedCircleForRemoval?.keys?.offered ? ownedCircleForRemoval.circleId : null}
+          onRemoved={() => { setMemberSheetVisible(false); setSelectedPubkey(null); refresh() }}
           circleNameForRemoval={ownedCircleForRemoval?.circle?.name ?? circleForHide?.circle?.name ?? 'this circle'}
           canHide={!WATCH_ONLY && !!circleForHide}
           onHide={async () => {
@@ -3759,6 +3786,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
       {sheetOpen === 'members' && (
         <BottomSheet onClose={() => setSheetOpen(null)}>
           <h3 style={s.h3}>Members ({memberCount})</h3>
+          {isSingleCircle && activeCircles[0]?.changingKeys && <p style={s.muted}>Changing keys...</p>}
           {memberCount === 0 ? (
             <p style={s.muted}>No members visible yet. Waiting for sync...</p>
           ) : (
@@ -3786,6 +3814,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
                     currentPlaceType={curPlace?.type}
                     connected={connectedPubkeys.has(pubkey)}
                     isSelf={pubkey === myPubkey}
+                    notHere={isSingleCircle && !!activeCircles[0]?.notHere?.includes(pubkey)}
                     role={pubkey === singleCircleOwnerKey ? 'Owner' : singleCircleCoowners.has(pubkey) ? 'Co-owner' : null}
                     onFocus={focusMember}
                   />
@@ -5348,6 +5377,7 @@ function CirclesSection ({ active = true, onChanged }) {
   // 2026-10-18-watch-only-client): { circleId, circleName, pubkey, label }.
   const [removingWatcher, setRemovingWatcher] = useState(null)
   const [removingWatcherBusy, setRemovingWatcherBusy] = useState(false)
+  const [changingKeysFor, setChangingKeysFor] = useState(null) // the circle whose Change keys sheet is open
 
   const refresh = useCallback(async () => {
     try {
@@ -5377,6 +5407,9 @@ function CirclesSection ({ active = true, onChanged }) {
           // Watch-only desktops, listed apart from members.
           watchers: Array.isArray(c.watchers) ? c.watchers : [],
           writable: c.writable === true,
+          keys: c.keys ?? {},
+          changingKeys: c.changingKeys === true,
+          leftBehind: c.leftBehind === true,
         }))
       setList(next)
     } catch (e) {
@@ -5610,6 +5643,33 @@ function CirclesSection ({ active = true, onChanged }) {
                     Owner tools unlock once everyone has the latest PearCircle. Waiting on {c.waitingOn.join(', ')}.
                   </div>
                 )}
+                {c.leftBehind && (
+                  <div style={{ ...typography.caption, color: colors.warn }}>
+                    This circle got new keys without this phone. Ask someone in it for a new invite.
+                  </div>
+                )}
+                {c.changingKeys && <div style={{ ...typography.caption, color: colors.text.secondary }}>Changing keys...</div>}
+                {c.canManage && c.keys.offered && !c.changingKeys && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: spacing.sm, marginTop: spacing.xs, flexWrap: 'wrap' }}>
+                    {c.keys.someoneRemoved && (
+                      <span style={{ ...typography.caption, color: colors.text.secondary }}>
+                        Someone was removed from this circle before. With new keys, they get nothing new.
+                      </span>
+                    )}
+                    <button
+                      onClick={() => { setError(null); setChangingKeysFor(c) }}
+                      disabled={isPending}
+                      style={{
+                        padding: '4px 10px', borderRadius: radius.sm,
+                        background: 'transparent', color: colors.text.primary,
+                        border: `1px solid ${colors.border}`, cursor: 'pointer',
+                        fontFamily: typography.fontFamily, fontSize: 12, fontWeight: 400,
+                        whiteSpace: 'nowrap',
+                      }}>
+                      Change keys
+                    </button>
+                  </div>
+                )}
                 {/* The move notice never landed in this circle, so its members
                     have no idea the group moved. The app keeps retrying, but
                     say so plainly and give the owner a lever - a wedged circle
@@ -5689,7 +5749,7 @@ function CirclesSection ({ active = true, onChanged }) {
                       <span style={{ ...typography.caption, color: colors.text.primary, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{w.label}</span>
                       {c.writable && (
                         <button
-                          onClick={() => { setError(null); setRemovingWatcher({ circleId: c.circleId, circleName: c.name, pubkey: w.pubkey, label: w.label }) }}
+                          onClick={() => { setError(null); setRemovingWatcher({ circleId: c.circleId, circleName: c.name, pubkey: w.pubkey, label: w.label, newKeys: c.canManage && c.keys.offered }) }}
                           title='Remove watcher'
                           aria-label={'Remove watcher ' + w.label}
                           style={iconBtnStyle({ destructive: true })}>
@@ -5738,13 +5798,30 @@ function CirclesSection ({ active = true, onChanged }) {
           />
         )
       })()}
-      {removingWatcher && (
+      {changingKeysFor && (
+        <ChangeKeysSheet
+          circleId={changingKeysFor.circleId}
+          circleName={changingKeysFor.name}
+          onDone={refresh}
+          onClose={() => setChangingKeysFor(null)}
+        />
+      )}
+      {removingWatcher?.newKeys && (
+        <ChangeKeysSheet
+          circleId={removingWatcher.circleId}
+          circleName={removingWatcher.circleName}
+          remove={{ pubkey: removingWatcher.pubkey, name: removingWatcher.label }}
+          onDone={refresh}
+          onClose={() => setRemovingWatcher(null)}
+        />
+      )}
+      {removingWatcher && !removingWatcher.newKeys && (
         <ConfirmSheet
           title="Remove watcher?"
           message={<>
             <strong>{removingWatcher.label}</strong> will stop seeing live locations in <strong>{removingWatcher.circleName}</strong>.
             <span style={{ display: 'block', marginTop: spacing.sm, color: colors.text.secondary }}>
-              It can still see places and positions saved before now. To lock it out completely, recreate the circle and send the new invite only to the people you want in it.
+              It can still see places and positions saved before now. To lock it out completely, the owner has to change the circle's keys in Settings, Circles.
             </span>
           </>}
           confirmLabel="Remove"
@@ -8235,7 +8312,7 @@ function initialsFor (label) {
 // places list. Closing only hides the sheet; the focus state lives on
 // the parent so the user can re-open via tap-on-focus-bar without
 // re-flying the map.
-function MemberDetailSheet ({ member, presence, transitions, placesById, isSelf = false, connected = false, canRemove = false, circleNameForRemoval = 'this circle', canHide = false, onHide, role = null, coownerToggle = null, onCoownerToggle, needsRepair = false, onRepair, onRemove, onOpenTrips, onClose }) {
+function MemberDetailSheet ({ member, presence, transitions, placesById, isSelf = false, connected = false, canRemove = false, newKeysFor = null, onRemoved, notHere = false, circleNameForRemoval = 'this circle', canHide = false, onHide, role = null, coownerToggle = null, onCoownerToggle, needsRepair = false, onRepair, onRemove, onOpenTrips, onClose }) {
   const [repairing, setRepairing] = useState(false)
   const seen = member?.seen
   const isPaused = effectivePresenceMuted(presence)
@@ -8295,6 +8372,11 @@ function MemberDetailSheet ({ member, presence, transitions, placesById, isSelf 
         {role && <div style={{ ...typography.caption, color: colors.text.secondary }}>{role}</div>}
         {isPaused && (
           <div style={{ ...typography.caption, color: colors.text.secondary }}>Sharing paused</div>
+        )}
+        {notHere && (
+          <div style={{ ...typography.caption, color: colors.text.secondary }}>
+            Not here yet. {member.displayName}'s phone still has the circle's old keys and does not see your new positions. It comes along by itself once it is online with the latest PearCircle.
+          </div>
         )}
       </div>
 
@@ -8510,7 +8592,16 @@ function MemberDetailSheet ({ member, presence, transitions, placesById, isSelf 
         onClose={() => { if (!hiding) { setConfirmingHide(false); setHideError(null) } }}
       />
     )}
-    {confirmingRemove && (
+    {confirmingRemove && newKeysFor && (
+      <ChangeKeysSheet
+        circleId={newKeysFor}
+        circleName={circleNameForRemoval}
+        remove={{ pubkey: member.pubkey, name: member.displayName }}
+        onDone={onRemoved}
+        onClose={() => setConfirmingRemove(false)}
+      />
+    )}
+    {confirmingRemove && !newKeysFor && (
       <ConfirmSheet
         title='Remove from circle?'
         message={<>
@@ -9146,6 +9237,58 @@ function BottomSheet ({ onClose, children, zIndex = 200 }) {
 //   busy           — disables both buttons + swaps confirm label to "..."
 //   onConfirm      — called when the destructive button is tapped
 //   onClose        — called for cancel / scrim tap / swipe-down
+const joinNames = (names) => (names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1])
+
+// The question before a circle gets new keys. `remove` is the member or watching
+// computer that goes, if any. Says who comes along and who has an older version.
+function ChangeKeysSheet ({ circleId, circleName, remove = null, onDone, onClose }) {
+  const [people, setPeople] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  useEffect(() => {
+    pear.call('circle:keys:plan', { circleId, remove: remove?.pubkey ?? null }).then((r) => {
+      if (r?.people) setPeople(r.people)
+      else setError(r?.error || 'Could not read the circle')
+    })
+  }, [circleId, remove?.pubkey])
+  const names = (old) => (people ?? []).filter((p) => p.old === old).map((p) => p.name)
+  const along = names(false)
+  const old = names(true)
+  const they = old.length === 1 ? old[0] : 'they'
+  const extra = { display: 'block', marginTop: spacing.sm }
+  return (
+    <ConfirmSheet
+      title={remove ? `Remove ${remove.name} from ${circleName}?` : `Change the keys of ${circleName}?`}
+      message={<>
+        {remove && <>{remove.name} gets nothing new from now on, but keeps what was shared before. </>}
+        The circle gets new keys. {along.length > 0 && <>{joinNames(along)} {along.length === 1 ? 'comes' : 'come'} along automatically. </>}
+        Open invite links stop working.
+        {!remove && <span style={extra}>People you removed before get nothing new either.</span>}
+        {old.length > 0 && (
+          <span style={{ ...extra, color: colors.warn }}>
+            {joinNames(old)} {old.length === 1 ? 'has' : 'have'} an older PearCircle. Until {they} {old.length === 1 ? 'updates' : 'update'}, {they} {old.length === 1 ? 'does' : 'do'} not see your new positions. You still see {old.length === 1 ? old[0] + "'s" : 'theirs'}{remove ? `, and ${remove.name} may see them too` : ''}.
+          </span>
+        )}
+        {error && <span style={{ ...extra, color: colors.error }}>{error}</span>}
+      </>}
+      confirmLabel={remove ? 'Remove' : 'Change keys'}
+      destructive={!!remove}
+      busy={busy}
+      onConfirm={async () => {
+        if (!people) return
+        setBusy(true)
+        setError(null)
+        const r = await pear.call('circle:keys:change', { circleId, remove: remove?.pubkey ?? null, people: people.map((p) => p.pubkey) })
+        setBusy(false)
+        if (!r?.ok) { setError(r?.error || 'The change could not be saved. Please try again.'); return }
+        onClose()
+        onDone?.()
+      }}
+      onClose={() => { if (!busy) onClose() }}
+    />
+  )
+}
+
 function ConfirmSheet ({ title, message, confirmLabel = 'Confirm', destructive = true, busy = false, onConfirm, onClose }) {
   // destructive → red error; non-destructive (affirmative actions like
   // "Share") → brand green to match the rest of the primary CTAs.
@@ -9204,7 +9347,7 @@ function ConfirmSheet ({ title, message, confirmLabel = 'Confirm', destructive =
 }
 
 // Single member row in the bottom sheet's roster.
-function MemberRow ({ member, seen, isPaused, transition, transitionPlaceName, transitionPlaceType, currentPlaceName, currentPlaceType, connected, isSelf, role = null, onFocus }) {
+function MemberRow ({ member, seen, isPaused, transition, transitionPlaceName, transitionPlaceType, currentPlaceName, currentPlaceType, connected, isSelf, role = null, notHere = false, onFocus }) {
   const pubkey = member.value?.pubkey ?? ''
   const displayName = member.value?.displayName ?? short(pubkey)
   // Every row opens the member-detail sheet on tap, even one with no
@@ -9225,6 +9368,7 @@ function MemberRow ({ member, seen, isPaused, transition, transitionPlaceName, t
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
               <div style={{ ...s.memberName, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</div>
               {role && <span style={{ ...typography.caption, color: colors.text.secondary, flexShrink: 0 }}>{role}</span>}
+              {notHere && <span style={{ ...typography.caption, color: colors.warn, flexShrink: 0 }}>Not here yet</span>}
               {!isSelf && <ConnectionDot connected={connected} />}
               {!isPaused && <MotionGlyph speed={seen?.speed} size={14} />}
             </div>
