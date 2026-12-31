@@ -15,14 +15,34 @@
 // patches/autobase+7.28.1.patch. Applied only while the installed code still has
 // the order below, so an Autobase that changes it is left alone. The test fails
 // then: check whether that release has both fixes and drop this file.
+//
+// A third fix, for a device that stops updating (holepunchto/autobase#395). After
+// a confirmed change of devices Autobase moves its views, and on the next start
+// asks shouldMigrate() whether that move is done. It compares with the newest
+// devices, also unconfirmed ones, while the move itself uses the confirmed ones.
+// If they differ, a finished move is repeated and waits forever for entries it
+// just deleted. With the fix both use the confirmed devices.
 
 const { BOOT_RECORD_VERSION } = require('autobase/lib/caps.js')
 
 const SAVES_VIEWS_FIRST = /await this\.store\.flush\(\)\s+await this\.localCheckpoint\.update\(\)\s+\}\s+this\.localState\.setBootRecord\(/
+const CHECKS_NEWEST_DEVICES = /getIndexerManifests\(this\.system\.indexers\)/
+
+function applyMoveCheckFix (proto) {
+  const shouldMigrate = proto.shouldMigrate
+  if (!CHECKS_NEWEST_DEVICES.test(String(shouldMigrate))) return
+  proto.shouldMigrate = async function () {
+    const { fastForwarding, indexersUpdated, store, system } = this
+    if (!fastForwarding && !indexersUpdated) return false
+    const { indexers } = await system.getIndexedInfo(this.indexedLength)
+    return shouldMigrate.call({ fastForwarding, indexersUpdated, store, system: { core: system.core, indexers } })
+  }
+}
 
 function applySaveOrderFix (Autobase, ApplyState = require('autobase/lib/apply-state.js')) {
   const proto = ApplyState.prototype
   if (proto.__peerloomSaveOrder) return true
+  applyMoveCheckFix(proto)
   if (!SAVES_VIEWS_FIRST.test(String(proto._flush)) || typeof Autobase.prototype._premigrate !== 'function') return false
   const flush = proto._flush
   const premigrate = Autobase.prototype._premigrate
