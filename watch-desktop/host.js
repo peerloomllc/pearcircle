@@ -17,7 +17,7 @@ const path = require('node:path')
 const http = require('node:http')
 const { spawn } = require('node:child_process')
 const { WebSocketServer } = require('ws')
-const { Worklet } = require('../seeder-launcher/host/worklet.js')
+const { Worklet } = require('./worklet.js')
 const { createAccess, readKey, readFile } = require('./access.js')
 const { pagePolicy, isOwnMap } = require('../src/lib/pagePolicy.js')
 

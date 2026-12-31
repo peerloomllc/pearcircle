@@ -7,11 +7,10 @@
 #   LINUX_ARCH   x86_64 | arm64   (default x86_64). arm64 is cross-built on an
 #                x86_64 host, so it is build-verified only.
 #
-# Same recipe as the seeder launcher's Linux packaging: a bundled Node runtime
-# runs the host, which spawns a bundled bare runtime on a bare-pack'd worklet
-# with its native addon prebuilds staged next to it. Downloads (Node,
-# appimagetool, the AppImage runtime) are cached in seeder-launcher/dist/cache,
-# shared with the seeder build.
+# A bundled Node runtime runs the host, which spawns a bundled bare runtime on
+# a bare-pack'd worklet with its native addon prebuilds staged next to it.
+# Downloads (Node, appimagetool, the AppImage runtime) are cached in
+# watch-desktop/dist/cache.
 #
 # Output: watch-desktop/dist/PearCircleWatcher-<version>-<x86_64|aarch64>.AppImage and
 #         watch-desktop/dist/pearcircle-watch_<version>_<amd64|arm64>.deb
@@ -27,8 +26,8 @@ case "${LINUX_ARCH:-x86_64}" in
   *) echo "LINUX_ARCH must be x86_64 or arm64" >&2; exit 1 ;;
 esac
 NODE_VERSION="${NODE_VERSION:-22.20.0}"
-CACHE="$REPO/seeder-launcher/dist/cache"
 DIST="$WD/dist"
+CACHE="$DIST/cache"
 mkdir -p "$CACHE" "$DIST"
 
 [ -x "$REPO/node_modules/.bin/bare-pack" ] || { echo "run npm install in $REPO first" >&2; exit 1; }

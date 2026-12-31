@@ -73,7 +73,6 @@ if [ "${SKIP_SYNC:-0}" != "1" ]; then
     --exclude='android/app/build/' \
     --exclude='.git/' \
     --exclude='.expo/' \
-    --exclude='seeder-launcher/' \
     --exclude='/*.apk' \
     --exclude='/*.aab' \
     --exclude='/*.AppImage' \

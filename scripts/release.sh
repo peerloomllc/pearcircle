@@ -914,9 +914,6 @@ release_write_checksums
 
 fi # end NEEDS_BUILD
 
-# Seeder builds and store publishing were removed on 2026-10-14: PeerLoom
-# Seeder (peerloomllc/peerloom-seeder) is now the one seeder for every app.
-
 # ---------------------------------------------------------------------------
 # 5d. Collect the desktop watcher installers started in step 4d
 # ---------------------------------------------------------------------------
@@ -1231,7 +1228,7 @@ else
   echo "    Syncing repo to $MAC_MINI (including freshly built bundles)..."
   rsync -az --rsync-path=/opt/homebrew/bin/rsync \
     --exclude='.git' --exclude='node_modules' --exclude='android' \
-    --exclude='/watch-desktop/dist' --exclude='/seeder-launcher/dist' \
+    --exclude='/watch-desktop/dist' \
     --exclude='/*.apk' --exclude='/*.aab' --exclude='/*.AppImage' --exclude='/*.deb' --exclude='/*.exe' \
     --exclude='/*.dmg' --exclude='/*.ipa' --exclude='/*.sha256' --exclude='/*.blockmap' --exclude='/latest*.yml' \
     "$REPO_ROOT/" "${MAC_MINI}:${MAC_MINI_REPO_PATH}/"

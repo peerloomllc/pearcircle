@@ -7,7 +7,7 @@
 # The payload is staged on this machine (bare-pack cross-packs, the runtime
 # comes from npm pack, Node from nodejs.org). The Mac mini then compiles the
 # launcher stub, makes the icon, signs everything, builds the .dmg and
-# notarizes it, the same way the seeder's build-macos-remote.sh drives it.
+# notarizes it.
 #
 # Env:
 #   MAC_ARCH         arm64 | x64   (default arm64)
@@ -34,8 +34,8 @@ esac
 BARE_HOST="darwin-$MAC_ARCH"
 NODE_VERSION="${NODE_VERSION:-22.20.0}"
 MAC_HOST="${MAC_MINI_HOST:-Tims-Mac-mini.local}"
-CACHE="$REPO/seeder-launcher/dist/cache"
 DIST="$WD/dist"
+CACHE="$DIST/cache"
 STAGE="$DIST/macos-$MAC_ARCH"
 APP="$STAGE/PearCircle Watcher.app"
 DMG_NAME="PearCircleWatcher-${VERSION}-${MAC_ARCH}.dmg"
