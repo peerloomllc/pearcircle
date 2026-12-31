@@ -94,6 +94,7 @@ JSON-over-newline, dispatched by `method`, identical to PearCal/PearGuard:
 | `circles:{id}` | `{ id, name, ownerKey, createdAt }` |
 | `members:{circleId}:{pubkey}` | `{ pubkey, displayName, joinedAt }` |
 | `places:{circleId}:{id}` | `{ id, name, lat, lon, radiusMeters, createdAt }` |
+| `leaving:{circleId}` | `{ key, length, circleKey, at }` (local only: a circle that was left before anybody heard it, `src/goodbyes.js`) |
 | `lastSeen:{circleId}:{pubkey}` | `{ lat, lon, accuracy, ts, battery, isMoving }` |
 | `transitions:{circleId}:{ts}:{pubkey}` | `{ placeId, kind: 'enter'|'exit', ts }` |
 | `trips:{pubkey}:{ts}` | `{ start, end, polyline, distance }` (local Hyperbee, always written) |

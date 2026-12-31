@@ -2,6 +2,17 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-30 - Leaving a circle while nobody is online
+Tier: T3. Proposal approved by Tim on 2026-12-30 (kept outside this repo).
+Context: leaving waited 2 seconds and then erased the circle. If nobody was connected by then, the others never heard it.
+Choice:
+- The circle is erased at once, except for this phone's own log, which ends with the goodbye. The phone stays reachable for that circle, also after a restart, and erases the log when somebody else has it, or after 7 days (`src/goodbyes.js`, local row `leaving:{circleId}`).
+- Nothing new is sent. Older versions read the same `left:` and `circle:` rows as before.
+- Deleting a circle works the same way, but the log stays until every member has it. Whoever hears of a deleted circle erases it too and cannot pass it on.
+- Joining the circle again, or restoring a backup with it, erases the log first.
+Alternatives considered: keep the whole circle until then - the others' positions would stay on a phone that left.
+Consequences: a version before this one ignores the row, so after going back to it that log stays on the phone, encrypted.
+
 ## 2026-12-30 - New keys for a circle
 Tier: T3. Proposal approved by Tim on 2026-12-30 (kept outside this repo).
 Context: a circle's keys never changed, so removing someone and recreating a circle were two separate things, and a recreate asked everyone to join again. The idea comes from PearOffice (`src/worklet/moves.js`).

@@ -43,6 +43,7 @@ const { shownText } = require('./lib/text')
 const { createInvites, newInvite, readInvite, circleMark, GRACE_MS: INVITE_GRACE_MS } = require('./invites')
 const { listInvites, lookupInvite, newcomerRow, newWatcherRow, memberState } = require('./lib/inviteRows')
 const { createMoves } = require('./moves')
+const { createGoodbyes, LEAVING } = require('./goodbyes')
 const { RULES_KEY, NEW_KEYS_CAP, readMoves, pickMove, peopleIn, copiedRowOk } = require('./lib/moveRows')
 const Protomux = require('protomux')
 const { signValue, verifyValue, verifyValueWithSigner } = require('./lib/sign')
@@ -232,6 +233,7 @@ let _invitesChanged = false // a circle changed since they were last looked thro
 const ONE_PERSON_LINKS = false
 const MAX_OPEN_LINKS = 10 // per person and circle
 let _moves = null // new keys for a circle, src/moves.js
+let _goodbyes = null // circles that were left before anybody heard it, src/goodbyes.js
 // Off: nobody can give a circle new keys. Phones still follow a change made before.
 const NEW_KEYS = true
 // What this version tells the others it can do, in its own member row.
@@ -1168,7 +1170,10 @@ const handlers = {
       if (typeof plain.profile.avatar === 'string') profile.avatar = plain.profile.avatar
       await _localDb.put('profile', profile)
     }
-    for (const c of plain.circles) await _localDb.put('circles:joined:' + c.circleId, c)
+    for (const c of plain.circles) {
+      await _goodbyes.finish(c.circleId, 'restored')
+      await _localDb.put('circles:joined:' + c.circleId, c)
+    }
     mark('account:restored', { circles: plain.circles.length, pk: plain.identity.publicKey.slice(0, 8) })
     _initialized = false
     _lookAgain.stopAll()
@@ -1462,6 +1467,7 @@ const handlers = {
 
     const { circleId, name, circleKey, bootstrap, inviterPublicKey, encryptionKey } = parsed
 
+    await _goodbyes.finish(circleId, 'joined')
     if (await _localDb.get('erase:' + circleId)) throw new Error('This circle is still being erased from this phone. Close the app, open it again and try once more.')
 
     // Idempotent: if we already have a record (owner or member), return it
@@ -2222,12 +2228,8 @@ const handlers = {
 
   // Owner-only tear-down (proposal amendment 2026-05-07 §1). Appends a
   // `circle:` row with `deleted: true, deletedAt` retaining all other
-  // existing fields, waits ~2s for replication-ack to currently-connected
-  // peers, then runs local teardown. Open Question #5 acknowledged: peers
-  // that aren't connected during the window won't see the tombstone until
-  // they next sync against an online peer that does have it (degenerate
-  // case if no such peer exists). Returns immediately on local teardown
-  // completion; the toast caveat lives in the UI layer.
+  // existing fields, then runs local teardown. Our own log stays until every
+  // member has it (src/goodbyes.js).
   'circle:delete': async ({ circleId } = {}) => {
     if (!_initialized) throw new Error('worklet not initialized')
     if (typeof circleId !== 'string') throw new Error('circleId must be a string')
@@ -2250,19 +2252,16 @@ const handlers = {
       deletedAt: Date.now(),
     })
     await base.append({ type: 'put', key: 'circle', value: tombstone })
-    // Brief replication window. Peers connected via Hyperswarm pull our
-    // hypercore over the duplex stream; 2s is a best-effort upper bound
-    // for letting an active connection drain. We don't have a true
-    // replication-ack primitive, so this is empirical (proposal §Open
-    // questions #2).
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-    await tearDownCircleLocally(circleId)
+    const us = b4a.toString(_identity.publicKey, 'hex')
+    const others = (await readCircleView(circleId, base)).members.map((m) => m.value?.pubkey).filter((p) => p && p !== us)
+    await sayGoodbye(circleId, base, others.length ? others : undefined)
     return { ok: true, alreadyDeleted: false }
   },
 
   // Voluntary self-leave (proposal amendment 2026-05-07 §2). Appends a
-  // signed `left:{ourKey}` row with our identity pubkey, waits ~2s for
-  // peers to pull, then runs local teardown. Owners CAN call this for
+  // signed `left:{ourKey}` row with our identity pubkey, then runs local
+  // teardown. Our own log stays until somebody has it (src/goodbyes.js).
+  // Owners CAN call this for
   // symmetry; the UI nudges owners toward `circle:delete` instead since
   // owner-leave abandons the circle without a tombstone (other writers
   // continue, but no future delete is possible without an active owner).
@@ -2304,8 +2303,7 @@ const handlers = {
       _leavingCircles.delete(circleId)
       throw e
     }
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-    await tearDownCircleLocally(circleId)
+    await sayGoodbye(circleId, base)
     return { ok: true, alreadyLeft: false }
   },
 
@@ -5012,7 +5010,7 @@ function rollbackJoinTopic (circleId, circleKey) {
 // swarm topic, close the autobase, drop in-memory geofence + peer state,
 // remove the local `circles:joined` record, erase the circle's logs. Used by both `circle:delete`
 // (owner) and `circle:leave` (member) after the on-wire write has been
-// appended and given a brief replication window. Idempotent — repeated
+// appended. Idempotent: repeated
 // calls on an already-cleaned-up circle are no-ops.
 async function tearDownCircleLocally (circleId) {
   await _moves.drop(circleId)
@@ -5034,7 +5032,10 @@ async function tearDownCircleLocally (circleId) {
     } catch (e) { console.warn('[bare] swarm leave failed', e?.message) }
   }
   const base = _circleBases.get(circleId) ?? _oldBases.get(circleId)
-  const logs = await circleLogs(circleId, record?.value, base)
+  const all = await circleLogs(circleId, record?.value, base)
+  const kept = _goodbyes.kept(circleId)
+  if (kept && record?.value && !all.includes(kept)) await _goodbyes.shared(circleId)
+  const logs = all.filter((log) => log !== kept)
   if (base) {
     try { await base.close() } catch (e) { console.warn('[bare] base close failed', e?.message) }
     _circleBases.delete(circleId)
@@ -5111,6 +5112,35 @@ async function tearDownCircleLocally (circleId) {
   // Saved first, so the next start finishes it if the app stops halfway.
   if (logs.length) await _localDb.put('erase:' + circleId, logs)
   await _localDb.del('circles:joined:' + circleId).catch(() => {})
+  await eraseLeftCircle(circleId, logs)
+}
+
+// Leave or delete, once the row that says so is in our log. waitFor: src/goodbyes.js.
+async function sayGoodbye (circleId, base, waitFor) {
+  const { circleKey } = (await _localDb.get('circles:joined:' + circleId)).value
+  await _goodbyes.keep(circleId, { key: b4a.toString(base.local.key, 'hex'), length: base.local.length, circleKey, waitFor })
+}
+
+// Not joinCircleTopic: this circle is gone for the rest of the app.
+function joinForGoodbye (circleId, circleKey) {
+  const topic = topicForCircleKey(circleKey)
+  if (_topicToCircle.has(b4a.toString(topic, 'hex'))) return
+  _swarm.join(topic, { server: true, client: true })
+  _lookAgain.start(circleId, topic)
+}
+
+async function leaveAfterGoodbye (circleId, circleKey) {
+  const topic = topicForCircleKey(circleKey)
+  if (_topicToCircle.has(b4a.toString(topic, 'hex'))) return
+  _lookAgain.stop(circleId)
+  await _swarm.leave(topic).catch(() => {})
+}
+
+async function eraseGoodbye (circleId, log) {
+  const logs = (await _localDb.get('erase:' + circleId))?.value ?? []
+  if (log) logs.push(log)
+  if (logs.length) await _localDb.put('erase:' + circleId, logs)
+  await _localDb.del(LEAVING + circleId)
   await eraseLeftCircle(circleId, logs)
 }
 
@@ -9104,6 +9134,15 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
   _swarm.dht = relayingDht(_swarm.dht, { useRelay: () => _useRelay, relayKey: RELAY_PUBLIC_KEY })
   _invites = openInvites()
   _moves = openMoves()
+  _goodbyes = createGoodbyes({
+    localDb: _localDb,
+    store: _store,
+    tearDown: tearDownCircleLocally,
+    join: joinForGoodbye,
+    leave: leaveAfterGoodbye,
+    erase: eraseGoodbye,
+    mark: (name, extra) => mark(name, extra),
+  })
   _swarm.on('connection', onSwarmConnection)
   mark('init:swarm-created', { relay: _useRelay && !!RELAY_PUBLIC_KEY })
 
@@ -9187,6 +9226,7 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
     if (value.circleKey) joinCircleTopic(value.circleId, value.circleKey)
   }
   await _moves.start()
+  await _goodbyes.start()
   mark('init:circles-mounted', { count: _circleBases.size })
 
   // Heal any last-known tip this device published in the clear before the
