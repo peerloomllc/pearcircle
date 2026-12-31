@@ -537,28 +537,19 @@ export function App () {
   // need the default light icons to stay legible. The floating menu
   // pill on the home view sits BELOW the status bar (safe-area-inset
   // + 12px), so it doesn't enter the icon-overlap area.
+  const [mapTopDark, setMapTopDark] = useState(false)
   useEffect(() => {
-    const bannerShowing =
-      permissionStatus !== 'always' &&
-      permissionStatus !== 'unknown' &&
-      permissionStatus !== 'notDetermined' &&
-      !bannerDismissed
-    const batteryBannerShowing =
-      battery.supported === true &&
-      !battery.exempt &&
-      !batteryBannerDismissed
     const overlayShowing =
       primingVisible ||
       donateReminderVisible ||
       !!newNotes ||
       (onboardingLoaded && !onboardingComplete) ||
       tourPending ||
-      bannerShowing ||
-      batteryBannerShowing
+      mapTopDark
     // Pages follow the theme, everything else over the map is dark.
     const style = sheet ? (themeMode === 'light' ? 'dark' : 'light') : overlayShowing ? 'light' : 'dark'
     pear.call('shell:statusBar:set', { style }).catch(() => {})
-  }, [sheet, themeMode, primingVisible, donateReminderVisible, newNotes, onboardingLoaded, onboardingComplete, tourPending, permissionStatus, bannerDismissed, battery.supported, battery.exempt, batteryBannerDismissed])
+  }, [sheet, themeMode, primingVisible, donateReminderVisible, newNotes, onboardingLoaded, onboardingComplete, tourPending, mapTopDark])
   // Next "what's new" tour to show, or null. See FEATURE_TOURS.
   const featureTourId = (!WATCH_ONLY && !newNotes && onboardingLoaded && onboardingComplete && !tourPending && featureToursSeen)
     ? (FEATURE_TOUR_IDS.find((t) => !featureToursSeen.includes(t)) ?? null)
@@ -860,6 +851,7 @@ export function App () {
         networkBannerDismissed={networkBannerDismissed}
         onNetworkBannerDismiss={() => setNetworkBannerDismissed(true)}
         tourActive={(onboardingLoaded && onboardingComplete && tourPending && !sheet) || (!!featureTourId && !sheet)}
+        onTopDark={setMapTopDark}
       />
       <SheetContainer open={sheet?.name === 'settings'}>
         <ProfileView
@@ -2473,7 +2465,7 @@ function mergeCircleSnapshots (circles) {
   return { members: Array.from(memberMap.values()), lastSeen, presence, places, transitions }
 }
 
-function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUrl, showStyleButtonForTour = false, setView, setSheet, initialSelectedCircleId = null, initialFocus = null, permissionStatus = 'always', bannerDismissed = false, onPermissionBannerDismiss = () => {}, battery = { supported: null, exempt: false }, batteryBannerDismissed = false, onBatteryBannerDismiss = () => {}, onOpenBatteryAdvanced = () => {}, networkLocationOff = false, networkBannerDismissed = false, onNetworkBannerDismiss = () => {}, tourActive = false }) {
+function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUrl, showStyleButtonForTour = false, setView, setSheet, initialSelectedCircleId = null, initialFocus = null, permissionStatus = 'always', bannerDismissed = false, onPermissionBannerDismiss = () => {}, battery = { supported: null, exempt: false }, batteryBannerDismissed = false, onBatteryBannerDismiss = () => {}, onOpenBatteryAdvanced = () => {}, networkLocationOff = false, networkBannerDismissed = false, onNetworkBannerDismiss = () => {}, tourActive = false, onTopDark = () => {} }) {
   const [circles, setCircles] = useState([])
   // Backup reminder (proposal 2026-10-06-owner-continuity): no backup, or
   // none in 14 days. Dismissing snoozes it for 14 days on this phone.
@@ -2859,6 +2851,9 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
     : syncBannerEligible ? 'sync'
     : backupBannerEligible ? 'backup'
     : null
+  // A banner or a tour makes the top of the map dark, see shell:statusBar:set.
+  const topDark = tourActive || !!topBanner
+  useEffect(() => { onTopDark(topDark) }, [topDark, onTopDark])
 
   // Where to write per-place / per-circle actions. With "All" selected
   // and multiple circles we don't have a single target for membership-
