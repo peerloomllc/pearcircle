@@ -19,6 +19,7 @@ const { spawn } = require('node:child_process')
 const { WebSocketServer } = require('ws')
 const { Worklet } = require('../seeder-launcher/host/worklet.js')
 const { createAccess, readKey, readFile } = require('./access.js')
+const { pagePolicy, isOwnMap } = require('../src/lib/pagePolicy.js')
 
 // Two layouts. Packaged (built by scripts/build-*.sh): host-bundled.js sits
 // next to bare, worklet/worklet.bundle and ui/. From a checkout: this file is
@@ -129,6 +130,7 @@ const BRIDGE_JS = `(() => {
       const msg = JSON.parse(e.data)
       if (msg.type === 'response' && typeof window.__pearResponse === 'function') window.__pearResponse(msg.id, msg.result)
       else if (msg.type === 'event') deliverEvent(msg.name, msg.data)
+      else if (msg.type === 'reload') location.reload()
     }
     ws.onclose = () => setTimeout(connect, 1000)
   }
@@ -240,7 +242,8 @@ async function main () {
       const { open, redirect, cookie, text } = access.page(req, url)
       if (redirect) { res.writeHead(303, { location: '/', 'set-cookie': cookie, 'cache-control': 'no-store' }); res.end(); return }
       if (!open) { res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); res.end(text); return }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': cookie })
+      const policy = pagePolicy({ script: "'self'", styleUrl: shell['shell:tileStyle:get']().url, connect: ["'self'", 'ws://127.0.0.1:' + opts.port] })
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': cookie, 'content-security-policy': policy })
       res.end(pageHtml())
     } else if (url.pathname === '/code' && req.method === 'POST') {
       if (!access.mayAskForCode(req)) { res.writeHead(401); res.end(); return }
@@ -277,15 +280,20 @@ async function main () {
         try { msg = JSON.parse(raw.toString()) } catch { return }
         if (typeof msg?.id !== 'number' || typeof msg.method !== 'string') return
         let result
+        let reload = false
         if (msg.method.startsWith('shell:')) {
           const fn = shell[msg.method]
+          const ownMap = isOwnMap(shell['shell:tileStyle:get']().url)
           result = fn ? fn(msg.args) : { ok: false, supported: false, error: 'not available on the desktop' }
+          // What the page may load is fixed when it starts (src/lib/pagePolicy.js).
+          reload = ownMap !== isOwnMap(shell['shell:tileStyle:get']().url)
         } else {
           // Same shape the phone shell gives the UI: errors come back as
           // { ok: false, error } instead of a rejected call.
           try { result = await worklet.call(msg.method, msg.args, { timeoutMs: 30000 }) } catch (e) { result = { ok: false, error: e?.message ?? String(e) } }
         }
         try { ws.send(JSON.stringify({ type: 'response', id: msg.id, result: result ?? null })) } catch {}
+        if (reload) for (const c of clients) { try { c.send(JSON.stringify({ type: 'reload' })) } catch {} }
       })
     })
   })

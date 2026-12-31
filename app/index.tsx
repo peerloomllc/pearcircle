@@ -15,6 +15,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import { makeStartLock, autostartGateValue } from '@/src/lib/backendBootstrap'
 import { workletSleep } from '@/src/lib/workletSleep'
+import { pagePolicy, isOwnMap } from '@/src/lib/pagePolicy'
+import { uuid } from 'expo-modules-core'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 const { PearCircleLocation, WebViewRecovery, PearCircleFiles } = NativeModules
@@ -1066,7 +1068,17 @@ export const ensureBackendStarted = makeStartLock(async () => {
   try { await startWorklet() } finally { _workletSettled() }
 })
 
-function buildHtml(jsBundle: string) {
+// The WebView only shows the app's own page. A web link opens in the phone's
+// browser, anything else is dropped (from PearNote).
+const PAGE_URL = 'https://localhost/'
+const isOwnPage = (url: any) => url === 'about:blank' || /^https:\/\/localhost(\/|$)/.test(String(url))
+const onShouldStartLoad = (req: any) => {
+  if (isOwnPage(req.url)) return true
+  if (req.isTopFrame !== false && /^(https?|mailto|tel):/i.test(req.url)) Linking.openURL(req.url).catch(() => {})
+  return false
+}
+
+function buildHtml(jsBundle: string, styleUrl: string | null) {
   // Platform identifier injected before the JS bundle runs so the WebView
   // can branch on it (e.g. About page hides Support development on iOS
   // until App Store approval per guideline 3.1.1).
@@ -1075,21 +1087,23 @@ function buildHtml(jsBundle: string) {
   // dev-only UI (e.g. the trip-inject probe) renders on debug builds but not in
   // the release app that ships to users.
   const debug = JSON.stringify(__DEV__)
+  const nonce = uuid.v4()
   return `<!DOCTYPE html>
 <html>
   <head>
     <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="${pagePolicy({ script: `'nonce-${nonce}'`, styleUrl })}" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <style>
       html, body, #root { height: 100%; margin: 0; padding: 0; background: #111; }
       body { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif; }
       button, input, textarea, select { font-family: inherit; }
     </style>
-    <script>window.__pearPlatform = ${platform}; window.__pearDebug = ${debug};</script>
+    <script nonce="${nonce}">window.__pearPlatform = ${platform}; window.__pearDebug = ${debug};</script>
   </head>
   <body>
     <div id="root"></div>
-    <script>${jsBundle}</script>
+    <script nonce="${nonce}">${jsBundle}</script>
   </body>
 </html>`
 }
@@ -1100,7 +1114,7 @@ async function loadUiHtml(): Promise<string> {
   const js = await FileSystem.readAsStringAsync(asset.localUri!, {
     encoding: FileSystem.EncodingType.UTF8,
   })
-  return buildHtml(js)
+  return buildHtml(js, await AsyncStorage.getItem(TILE_STYLE_KEY).catch(() => null))
 }
 
 function isInviteUrl(url: string) {
@@ -1411,6 +1425,7 @@ export default function Index() {
   }
 
   const onMessage = async (e: any) => {
+    if (!isOwnPage(e.nativeEvent.url)) return
     let msg: any
     try { msg = JSON.parse(e.nativeEvent.data) } catch { return }
     if (!msg?.method) return
@@ -1847,10 +1862,17 @@ export default function Index() {
       // responsible for validating before calling.
       const url = msg.args?.url
       try {
+        const before = await AsyncStorage.getItem(TILE_STYLE_KEY)
         if (url == null) await AsyncStorage.removeItem(TILE_STYLE_KEY)
         else if (typeof url === 'string' && url.length > 0) await AsyncStorage.setItem(TILE_STYLE_KEY, url)
         else { respond(msg.id, { ok: false, error: 'url must be a non-empty string or null' }); return }
         respond(msg.id, { ok: true })
+        // What the page may load is fixed when it starts (src/lib/pagePolicy.js).
+        if (isOwnMap(before) !== isOwnMap(url)) {
+          setHtml(await loadUiHtml())
+          webViewLoaded.current = false
+          setWebViewKey((k) => k + 1)
+        }
       } catch (err: any) {
         respond(msg.id, { ok: false, error: err?.message ?? String(err) })
       }
@@ -2139,7 +2161,9 @@ export default function Index() {
         // and WKWebView, so IDB-backed tile caching works. OpenFreeMap
         // and Protomaps ship permissive CORS headers, so cross-origin
         // tile fetches still succeed from this origin.
-        source={{ html, baseUrl: 'https://localhost/' }}
+        source={{ html, baseUrl: PAGE_URL }}
+        onShouldStartLoadWithRequest={onShouldStartLoad}
+        setSupportMultipleWindows={false}
         onMessage={onMessage}
         onLoad={onLoad}
         // Reload on renderer death so the freeze-recovery terminate (and any
