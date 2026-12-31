@@ -94,6 +94,7 @@ JSON-over-newline, dispatched by `method`, identical to PearCal/PearGuard:
 | `circles:{id}` | `{ id, name, ownerKey, createdAt }` |
 | `members:{circleId}:{pubkey}` | `{ pubkey, displayName, joinedAt }` |
 | `places:{circleId}:{id}` | `{ id, name, lat, lon, radiusMeters, createdAt }` |
+| `signedMember:{circleId}:{pubkey}` | the last `member:` row that person signed (local only, circles without `rules`) |
 | `leaving:{circleId}` | `{ key, length, circleKey, at }` (local only: a circle that was left before anybody heard it, `src/goodbyes.js`) |
 | `lastSeen:{circleId}:{pubkey}` | `{ lat, lon, accuracy, ts, battery, isMoving }` |
 | `transitions:{circleId}:{ts}:{pubkey}` | `{ placeId, kind: 'enter'|'exit', ts }` |
@@ -101,6 +102,8 @@ JSON-over-newline, dispatched by `method`, identical to PearCal/PearGuard:
 | `trip:{pubkey}:{startTsPadded}` | per-circle autobase, signed; replicated only to circles where local `trips:sharing:{circleId}.enabled === true`. Proposal 2026-05-10. Soft-delete via `deleted: true` + `deletedAt`; no-resurrection rule. |
 
 A new kind of circle row is only written once every member's version knows it (as `coowner:` with `OWNER_V2_CAP`). Older versions skip it, and never get it after updating (`DECISIONS.md`, 2026-12-28).
+
+Read members through `base.people`, not `base.view`: it checks who signed each `member:` row (`src/lib/memberRows.js`).
 
 A circle that got new keys has the row `rules`, and no version before 1.1.16 can be in it. Rules that older versions do not know apply only there (`DECISIONS.md`, 2026-12-30).
 

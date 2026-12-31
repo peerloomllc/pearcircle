@@ -87,7 +87,7 @@ async function newcomerRow (view, { id, identity, name, addedBy, caps, now = Dat
   const stays = prev && (await memberState(view, identity)) === 'in'
   const removedTs = (await valueOf(view, 'removed:' + identity))?.ts || 0
   const leftTs = (await valueOf(view, 'left:' + identity))?.leftAt || 0
-  const { sig: _sig, ...kept } = stays ? prev : {}
+  const { sig: _s, own: _o, restored: _r, ...kept } = stays ? prev : {}
   return {
     pubkey: identity,
     displayName: name || prev?.displayName || identity.slice(0, 8),

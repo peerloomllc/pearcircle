@@ -30,6 +30,7 @@
 const b4a = require('b4a')
 const { signValue } = require('./lib/sign')
 const { readRecord } = require('./lib/badEntry')
+const { signMember, signPlace } = require('./lib/memberRows')
 const { raceAppend, withTimeout, APPEND_TIMEOUT_MS, READ_TIMEOUT_MS } = require('./lib/appendTimeout')
 const { memberState, watcherState } = require('./lib/inviteRows')
 const { PREFIX, NO_INVITE, RULES_KEY, markOf, seal, unseal, authorOf, readMoves, pickMove, peopleIn, copyRows, carryOps, hex } = require('./lib/moveRows')
@@ -129,11 +130,20 @@ function createMoves ({ identity, localDb, live, old, app, log = () => {} }) {
     }
   }
 
+  // Our own row carries the mark of its circle, and a version before signing
+  // may have written the place.
+  function signed (circleId, op, have) {
+    if (op.key.startsWith('member:')) return { ...op, value: signMember(op.value, circleId, identity.secretKey, have) }
+    if (op.key.startsWith('place:')) return { ...op, value: signPlace(op.value, me, identity.secretKey, null, op.value.createdAt) }
+    return op
+  }
+
   async function add (circleId, base, ops) {
     const list = []
     for (const op of ops) {
-      const have = op.key.startsWith('lastSeen:') ? (await base.view.get(op.key))?.value : null
-      if (!(have?.ts >= op.value.ts)) list.push(op)
+      const have = /^(lastSeen|member):/.test(op.key) ? (await base.people.get(op.key))?.value : null
+      if (op.key.startsWith('lastSeen:') && have?.ts >= op.value.ts) continue
+      list.push(signed(circleId, op, have))
     }
     return !list.length || write(circleId, list)
   }
@@ -149,11 +159,11 @@ function createMoves ({ identity, localDb, live, old, app, log = () => {} }) {
     const { circle, coowners, ready } = await app.standing(circleId, base)
     if (remove === me) throw new Error('you cannot remove yourself')
     if (remove && remove === circle.ownerKey) throw new Error('the owner cannot be removed')
-    const inside = await peopleIn(base.view)
+    const inside = await peopleIn(base.people)
     const gone = remove ? inside.find((p) => p.pubkey === remove) : null
     if (remove && !gone) throw new Error('not in this circle')
     const keep = inside.filter((p) => p !== gone && (!people || people.includes(p.pubkey) || p.pubkey === me || p.pubkey === circle.ownerKey)).map((p) => p.pubkey)
-    const joinedAt = gone && !gone.watcher ? (await base.view.get('member:' + remove)).value.joinedAt || 0 : 0
+    const joinedAt = gone && !gone.watcher ? (await base.people.get('member:' + remove)).value.joinedAt || 0 : 0
     const target = app.newTarget()
     const job = {
       id: markOf(target.circleId),
@@ -189,7 +199,7 @@ function createMoves ({ identity, localDb, live, old, app, log = () => {} }) {
     const rec = await record(circleId)
     if (rec.moving) return
     freeze(circleId)
-    const { view } = base
+    const { people: view } = base
     if (job.remove && !(await isOut(view, job.remove)) && !(await writeRemoval(circleId, job))) return
     if (!base.writable) {
       await dropJob(circleId, job)
@@ -288,13 +298,13 @@ function createMoves ({ identity, localDb, live, old, app, log = () => {} }) {
     const job = await jobOf(circleId)
     if (job && job.id === row.newCircleId) return // our own, runJob goes on with it
     const have = [...live.keys()].find((id) => id !== circleId && markOf(id) === row.newCircleId)
-    if (have && !rec.followed && !(await isOut(base.view, me))) {
+    if (have && !rec.followed && !(await isOut(base.people, me))) {
       // circle:join saves the record last.
       return (await record(have)) ? joinUp(circleId, have, row) : undefined
     }
     const target = me in row.sealed ? unseal(row.sealed[me], identity) : null
     if (!target || !app.validTarget(target)) {
-      if (await isOut(base.view, me)) {
+      if (await isOut(base.people, me)) {
         if (rec.followed) tellRemoved(lastOf(circleId))
       } else if (!rec.followed && !behind.has(circleId)) {
         behind.add(circleId)
@@ -395,7 +405,7 @@ function createMoves ({ identity, localDb, live, old, app, log = () => {} }) {
       await putRecords(...put)
       return thaw(using)
     }
-    if (await isOut(base.view, me)) return tellRemoved(using)
+    if (await isOut(base.people, me)) return tellRemoved(using)
     const newId = target.circleId
     await app.copySettings(using, newId)
     const carry = [{ from: m.from, after: m.after }]
@@ -450,7 +460,7 @@ function createMoves ({ identity, localDb, live, old, app, log = () => {} }) {
       const pubkey = rec.removeToo
       const has = (await base.view.get('member:' + pubkey)) || (await base.view.get('watcher:' + pubkey))
       if (has) {
-        try { await change(circleId, { remove: (await inCircle(base.view, pubkey)) ? pubkey : null }) } catch (err) { log('not-repeated', { err: err.message }) }
+        try { await change(circleId, { remove: (await inCircle(base.people, pubkey)) ? pubkey : null }) } catch (err) { log('not-repeated', { err: err.message }) }
       }
       await putRecords({ ...(await record(circleId)), removeToo: undefined })
     }
@@ -487,9 +497,9 @@ function createMoves ({ identity, localDb, live, old, app, log = () => {} }) {
     for (let id = next.get(oldId); id !== to; id = next.get(id)) if (old.has(id)) later.push(old.get(id))
     const waiting = new Set()
     for (const pubkey of Object.keys(row?.sealed ?? {})) {
-      if (pubkey === me || !(await inCircle(now.view, pubkey))) continue
+      if (pubkey === me || !(await inCircle(now.people, pubkey))) continue
       // Left without ever switching. They signed that themselves.
-      if ((await memberState(base.view, pubkey)) === 'left') {
+      if ((await memberState(base.people, pubkey)) === 'left') {
         if (now.writable && !frozen.has(to)) await write(to, { type: 'put', ...pick(await base.view.get('left:' + pubkey)) })
         continue
       }
