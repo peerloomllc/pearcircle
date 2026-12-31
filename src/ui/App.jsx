@@ -548,7 +548,6 @@ export function App () {
       !battery.exempt &&
       !batteryBannerDismissed
     const overlayShowing =
-      !!sheet ||
       primingVisible ||
       donateReminderVisible ||
       !!newNotes ||
@@ -556,9 +555,10 @@ export function App () {
       tourPending ||
       bannerShowing ||
       batteryBannerShowing
-    const style = overlayShowing ? 'light' : 'dark'
+    // Pages follow the theme, everything else over the map is dark.
+    const style = sheet ? (themeMode === 'light' ? 'dark' : 'light') : overlayShowing ? 'light' : 'dark'
     pear.call('shell:statusBar:set', { style }).catch(() => {})
-  }, [sheet, primingVisible, donateReminderVisible, newNotes, onboardingLoaded, onboardingComplete, tourPending, permissionStatus, bannerDismissed, battery.supported, battery.exempt, batteryBannerDismissed])
+  }, [sheet, themeMode, primingVisible, donateReminderVisible, newNotes, onboardingLoaded, onboardingComplete, tourPending, permissionStatus, bannerDismissed, battery.supported, battery.exempt, batteryBannerDismissed])
   // Next "what's new" tour to show, or null. See FEATURE_TOURS.
   const featureTourId = (!WATCH_ONLY && !newNotes && onboardingLoaded && onboardingComplete && !tourPending && featureToursSeen)
     ? (FEATURE_TOUR_IDS.find((t) => !featureToursSeen.includes(t)) ?? null)
