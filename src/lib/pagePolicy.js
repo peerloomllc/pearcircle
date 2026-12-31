@@ -1,10 +1,9 @@
 // What the app's page may load (Content-Security-Policy), on phones and in the
-// desktop watcher: its own code, the two map services and the seeder's version
-// number from GitHub. A map address the person typed in can name parts at any
-// address, so with one saved the page may reach any.
+// desktop watcher: its own code and the two map services. A map address the
+// person typed in can name parts at any address, so with one saved the page may
+// reach any.
 
 const MAPS = ['https://tiles.openfreemap.org', 'https://api.maptiler.com']
-const GITHUB = 'https://api.github.com'
 
 function isOwnMap (styleUrl) {
   return typeof styleUrl === 'string' && styleUrl !== '' && !MAPS.some((host) => styleUrl.startsWith(host + '/'))
@@ -21,7 +20,7 @@ function pagePolicy ({ script, styleUrl, connect = [] }) {
     'font-src data:',
     'worker-src blob:', // MapLibre's worker
     'child-src blob:', // the same for iOS before 15.5
-    ['connect-src', GITHUB, ...maps, ...connect].join(' '),
+    ['connect-src', ...maps, ...connect].join(' '),
     "base-uri 'none'",
     "form-action 'none'",
   ].join('; ')
