@@ -4,7 +4,7 @@ import maplibregl from 'maplibre-gl'
 import maplibreCss from 'maplibre-gl/dist/maplibre-gl.css'
 import { colors, colorsRaw, typography, spacing, radius } from './theme.js'
 import { FONT_CSS } from './fonts.js'
-import { Image as ImageIcon, GearSix, Info as InfoIcon, CaretDown, ShareNetwork, PersonSimpleWalk, CarProfile, PencilSimple, Trash, SignOut, BellSimple, BellSimpleSlash, NavigationArrow, AirplaneTilt, ArrowSquareOut, Lightning, CurrencyDollar, BookOpen, EnvelopeSimple, Bug, UsersThree, Palette, Wrench, MapTrifold, Broadcast, ArrowsClockwise, Export as ExportIcon, DownloadSimple, House, Briefcase, GraduationCap, Barbell, Storefront, Church, Tree, FirstAid, ForkKnife, MapPin, CheckCircle, Warning, BatteryWarning, HardDrives, Desktop, GlobeHemisphereWest, Check } from '@phosphor-icons/react'
+import { Image as ImageIcon, GearSix, Info as InfoIcon, CaretDown, ShareNetwork, PersonSimpleWalk, CarProfile, PencilSimple, Trash, SignOut, BellSimple, BellSimpleSlash, NavigationArrow, AirplaneTilt, ArrowSquareOut, Lightning, CurrencyDollar, BookOpen, EnvelopeSimple, Bug, UsersThree, Palette, Wrench, MapTrifold, Broadcast, ArrowsClockwise, Export as ExportIcon, DownloadSimple, House, Briefcase, GraduationCap, Barbell, Storefront, Church, Tree, FirstAid, ForkKnife, MapPin, CheckCircle, Warning, BatteryWarning, HardDrives, Desktop, GlobeHemisphereWest, Check, Code } from '@phosphor-icons/react'
 import { motionState } from '../lib/motion.js'
 import { MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M } from '../lib/geofence.js'
 import { liveStatus } from '../lib/liveStatus.js'
@@ -27,6 +27,7 @@ import { _backStack, pushBackHandler, useBackHandler } from './lib/back.js'
 import { zoomBackOnMap } from './lib/zoom.js'
 import appConfig from '../../app.json'
 import RELEASE_NOTES from '../../whats-new.json'
+import LICENSES from '../../licenses.json'
 import { whatsNew, boldParts } from './whatsNew.js'
 
 const APP_VERSION = appConfig?.expo?.version ?? '0.0.0'
@@ -7427,9 +7428,49 @@ function Collapsible ({ title, icon: Icon, open, onToggle, children }) {
   )
 }
 
+// About > Open source licenses: the packages in the app with the full text of their
+// licenses, one row per license. The list comes from scripts/licenses.mjs.
+function LicensesSheet ({ onClose }) {
+  const [shown, setShown] = useState(null)
+  return (
+    <BottomSheet label='Open source licenses' onClose={onClose} zIndex={300}>
+      <div style={{ ...typography.heading, margin: `${spacing.sm}px 0 ${spacing.base}px`, textAlign: 'center', color: colors.text.primary }}>Open source licenses</div>
+      {LICENSES.map(({ license, texts }) => {
+        const on = shown === license
+        return (
+          <div key={license} style={{ borderTop: `1px solid ${colors.border}` }}>
+            <button onClick={() => setShown(on ? null : license)} aria-expanded={on} style={{
+              width: '100%', minHeight: 48, display: 'flex', alignItems: 'center', gap: spacing.sm, padding: `${spacing.sm}px 0`,
+              background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left',
+              color: colors.text.primary, fontFamily: typography.fontFamily, fontSize: 15, fontWeight: 400,
+            }}>
+              <span style={{ flex: 1 }}>{license}</span>
+              <span style={{ ...typography.caption, color: colors.text.secondary }}>{texts.reduce((n, t) => n + t.packages.length, 0)}</span>
+              <CaretDown size={16} weight='thin' color={colors.text.secondary} style={{ flexShrink: 0, transition: 'transform 0.3s', transform: on ? 'none' : 'rotate(-90deg)' }} />
+            </button>
+            {on && texts.map((t) => (
+              <div key={t.packages[0]} style={{ ...typography.caption, lineHeight: 1.5, whiteSpace: 'pre-line', overflowWrap: 'anywhere', color: colors.text.secondary, paddingBottom: spacing.lg }}>
+                <div style={{ color: colors.text.primary, paddingBottom: spacing.sm }}>{t.packages.join('\n')}</div>
+                {t.text}
+              </div>
+            ))}
+          </div>
+        )
+      })}
+      <button onClick={onClose} style={{
+        width: '100%', padding: '13px', marginTop: spacing.base,
+        background: colors.primary, color: colors.text.onPrimary,
+        border: 'none', borderRadius: radius.md,
+        fontFamily: typography.fontFamily, fontSize: 15, fontWeight: 400, cursor: 'pointer',
+      }}>OK</button>
+    </BottomSheet>
+  )
+}
+
 function AboutView ({ onClose, initialExpand = null, onReplayOnboarding = null }) {
   const [walletModal, setWalletModal] = useState(false)
   const [allNotes, setAllNotes] = useState(false)
+  const [licenses, setLicenses] = useState(false)
   // Whether an installed app claims the lightning: scheme. Probed on BTC
   // tap; drives the donation sheet's hero (open-in-wallet vs copy/install).
   const [lnDetected, setLnDetected] = useState(false)
@@ -7604,6 +7645,21 @@ function AboutView ({ onClose, initialExpand = null, onReplayOnboarding = null }
           </button>
         </div>
       </Collapsible>
+
+      <button onClick={() => setLicenses(true)} style={{
+        width: '100%', textAlign: 'left',
+        background: colors.surface.elevated, border: 'none', borderRadius: radius.lg,
+        color: colors.text.primary, fontFamily: typography.fontFamily, fontSize: 14, fontWeight: 400,
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        minHeight: 44, padding: `${spacing.md}px ${spacing.base}px`, cursor: 'pointer',
+      }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: spacing.sm }}>
+          <Code size={18} weight='thin' color={colors.text.secondary} />
+          Open source licenses
+        </span>
+        <span aria-hidden='true' style={{ fontSize: 16, color: colors.text.muted }}>&rsaquo;</span>
+      </button>
+      {licenses && <LicensesSheet onClose={() => setLicenses(false)} />}
 
       <div onClick={revealGeoDiag} style={{ textAlign: 'center', fontSize: 12, fontWeight: 300, color: colors.text.muted, paddingTop: spacing.base, paddingBottom: spacing.xs, fontFamily: typography.fontFamily, cursor: 'default' }}>
         v{APP_VERSION}
