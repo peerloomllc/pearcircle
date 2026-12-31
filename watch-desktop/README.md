@@ -49,8 +49,9 @@ browser itself, it quits a minute after the last tab closes. With
 npm i --no-save bare-runtime-linux-x64 && chmod +x node_modules/bare-runtime-linux-x64/bin/bare && npm run build:ui && npm run watch:desktop
 ```
 
-It prints a link and opens it in the browser. The link carries a token, so
-only someone with the link can open the map.
+It prints a link and opens it in the browser. The link works once. After that
+the browser remembers its access, so you can bookmark `http://127.0.0.1:8743/`.
+Start the watcher again for a new link.
 
 To join a circle, ask someone in it for an invite with **Desktop watcher**
 selected (the circle's share button), then use **+ Join Circle** in the menu.

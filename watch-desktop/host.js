@@ -8,17 +8,17 @@
 //
 //   node watch-desktop/host.js [--data-dir DIR] [--port N] [--label NAME] [--bare PATH] [--no-open]
 //
-// The URL carries a random token so other users on this machine can't open
-// the map. Only this host's own loopback listener serves it.
+// The link works once and gives the browser a cookie (access.js). Only this
+// host's own loopback listener serves the page.
 
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const http = require('node:http')
-const crypto = require('node:crypto')
 const { spawn } = require('node:child_process')
 const { WebSocketServer } = require('ws')
 const { Worklet } = require('../seeder-launcher/host/worklet.js')
+const { createAccess, readKey, readFile } = require('./access.js')
 
 // Two layouts. Packaged (built by scripts/build-*.sh): host-bundled.js sits
 // next to bare, worklet/worklet.bundle and ui/. From a checkout: this file is
@@ -108,7 +108,6 @@ function pageHtml () {
 // responses and events the way the phone shell's injectJavaScript does.
 const BRIDGE_JS = `(() => {
   window.__pearWatchOnly = true
-  const token = new URLSearchParams(location.search).get('t') || ''
   const queue = []
   const earlyEvents = []
   let ws = null
@@ -124,7 +123,7 @@ const BRIDGE_JS = `(() => {
     }
   }
   function connect () {
-    ws = new WebSocket('ws://' + location.host + '/ws?t=' + encodeURIComponent(token))
+    ws = new WebSocket('ws://' + location.host + '/ws')
     ws.onopen = () => { while (queue.length) ws.send(queue.shift()) }
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data)
@@ -144,7 +143,9 @@ const BRIDGE_JS = `(() => {
 
 async function main () {
   const opts = parseArgs(process.argv.slice(2))
-  fs.mkdirSync(opts.dataDir, { recursive: true })
+  fs.mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
+  // Folders made by an older version. One chosen with --data-dir stays as it is.
+  if (opts.dataDir === defaultDataDir()) { try { fs.chmodSync(opts.dataDir, 0o700) } catch {} }
   const openLink = (link) => {
     if (!opts.open) return
     const [cmd, args] = openCommand(link)
@@ -154,13 +155,7 @@ async function main () {
       child.unref()
     } catch {}
   }
-  const tokenPath = path.join(opts.dataDir, 'auth.token')
-  let token
-  try { token = fs.readFileSync(tokenPath, 'utf8').trim() } catch {}
-  if (!token) {
-    token = crypto.randomBytes(16).toString('hex')
-    fs.writeFileSync(tokenPath, token, { mode: 0o600 })
-  }
+  const address = 'http://127.0.0.1:' + opts.port + '/'
   const shell = makeShell(path.join(opts.dataDir, 'watch-settings.json'))
   const logPath = path.join(opts.dataDir, 'watch.log')
   const log = (kind, text) => { try { fs.appendFileSync(logPath, '[' + kind + '] ' + String(text).trimEnd() + '\n') } catch {} }
@@ -218,11 +213,23 @@ async function main () {
     probe.on('timeout', () => { probe.destroy(); resolve(false) })
   })
   if (busy) {
-    const link = 'http://127.0.0.1:' + opts.port + '/?t=' + token
+    const code = await new Promise((resolve) => {
+      const ask = http.request(address + 'code', { method: 'POST', timeout: 1500, headers: { authorization: 'Bearer ' + readKey(opts.dataDir) } }, (res) => {
+        let body = ''
+        res.on('data', (d) => { body += d })
+        res.on('end', () => resolve(res.statusCode === 200 ? body : null))
+      })
+      ask.on('error', () => resolve(null))
+      ask.on('timeout', () => { ask.destroy(); resolve(null) })
+      ask.end()
+    })
+    // Without a code an older version is still running.
+    const link = address + (code ? '?code=' + code : '?t=' + readFile(path.join(opts.dataDir, 'auth.token')))
     console.log('PearCircle watcher is already running. Open: ' + link)
     openLink(link)
     process.exit(0)
   }
+  const access = createAccess(opts.dataDir)
 
   await worklet.start()
 
@@ -230,9 +237,15 @@ async function main () {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     if (url.pathname === '/' || url.pathname === '/index.html') {
-      if (url.searchParams.get('t') !== token) { res.writeHead(401); res.end('Open the link printed by the watcher.'); return }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      const { open, redirect, cookie, text } = access.page(req, url)
+      if (redirect) { res.writeHead(303, { location: '/', 'set-cookie': cookie, 'cache-control': 'no-store' }); res.end(); return }
+      if (!open) { res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); res.end(text); return }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': cookie })
       res.end(pageHtml())
+    } else if (url.pathname === '/code' && req.method === 'POST') {
+      if (!access.mayAskForCode(req)) { res.writeHead(401); res.end(); return }
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end(access.newCode())
     } else if (url.pathname === '/bridge.js') {
       res.writeHead(200, { 'content-type': 'text/javascript' })
       res.end(BRIDGE_JS)
@@ -253,7 +266,7 @@ async function main () {
   const wss = new WebSocketServer({ noServer: true })
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, 'http://127.0.0.1')
-    if (url.pathname !== '/ws' || url.searchParams.get('t') !== token) { socket.destroy(); return }
+    if (url.pathname !== '/ws' || !access.socket(req)) { socket.destroy(); return }
     wss.handleUpgrade(req, socket, head, (ws) => {
       clients.add(ws)
       cancelIdleExit()
@@ -285,9 +298,10 @@ async function main () {
     process.exit(1)
   })
   server.listen(opts.port, '127.0.0.1', () => {
-    const link = 'http://127.0.0.1:' + opts.port + '/?t=' + token
+    const link = address + '?code=' + access.newCode()
     console.log('PearCircle watcher is running as "' + opts.label + '".')
     console.log('Open: ' + link)
+    console.log('The link works once. Start the watcher again for a new one.')
     openLink(link)
     armIdleExit(FIRST_TAB_GRACE_MS)
   })
