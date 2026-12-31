@@ -2,6 +2,19 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-30 - Member rows and places are signed
+Tier: T3. Proposal approved by Tim on 2026-12-30 (kept outside this repo).
+Context: positions, pauses, arrivals and trips carry the signature of their person. The rows with names and photos, and the places, did not.
+Choice:
+- Every phone signs its own `member:` row, for one circle and with an `updatedAt` (`src/lib/memberRows.js`). A newcomer's first row comes from the member who let them in, signed by that member. The phone that adds, changes or deletes a place signs it; any member may still do all three.
+- In a circle with the row `rules` this is checked before a row is stored, by looking only at the circle's own rows.
+- Older circles store every row as before, because versions with different rules never hold the same rows again. There the check is made when a row is read: `base.people` is the circle's view with every `member:` row checked, and everything that shows or uses members reads that. A phone keeps the last row each member signed in `signedMember:{circleId}:{pubkey}` (local). Until someone's first signed row their unsigned ones count.
+- A phone whose own row is not the one it signed writes it again, at most once a minute. That is also how rows get signed after an update.
+- A join date more than 5 minutes ahead counts as 0 when it is read, except on that person's own phone. A change to a place is dated after the one before it.
+- What a phone takes along to a circle with new keys is signed again for that circle.
+Alternatives considered: checking on storing in every circle - see above. Dating rows by the phone's clock when storing - two phones could decide differently.
+Consequences: an older version shows whatever row is stored until that person's phone has written theirs again. Turning the reading check off means `base.people = base.view`; the signatures do no harm. The storing rules of circles with `rules` stay.
+
 ## 2026-12-30 - Leaving a circle while nobody is online
 Tier: T3. Proposal approved by Tim on 2026-12-30 (kept outside this repo).
 Context: leaving waited 2 seconds and then erased the circle. If nobody was connected by then, the others never heard it.

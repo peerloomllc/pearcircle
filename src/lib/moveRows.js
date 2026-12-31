@@ -153,6 +153,8 @@ async function copyRows (view, { keep, remove = null, positions = new Map(), now
 // Whether a row of the copy may be stored. The copying phone vouches for the rest.
 function copiedRowOk (key, value) {
   if (!value || typeof value !== 'object' || !COPIED.some((p) => key.startsWith(p))) return false
+  if (key.startsWith('member:')) return key === 'member:' + value.pubkey
+  if (key.startsWith('place:')) return key === 'place:' + value.id && Number.isSafeInteger(value.createdAt)
   if (!PERSONAL.some((p) => key.startsWith(p))) return true
   return key.includes(':' + value.pubkey) && verifyValue(value)
 }
