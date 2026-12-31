@@ -1362,8 +1362,6 @@ export default function Index() {
       onEvent('circle:degraded', (data) => emitEvent('circle:degraded', data)),
       onEvent('circle:repairing', (data) => emitEvent('circle:repairing', data)),
       onEvent('circle:repaired', (data) => emitEvent('circle:repaired', data)),
-      onEvent('seeder:admitted', (data) => emitEvent('seeder:admitted', data)),
-      onEvent('seeder:revoked', (data) => emitEvent('seeder:revoked', data)),
       onEvent('sharing:changed', (data) => emitEvent('sharing:changed', data)),
       onEvent('invite:joined', (data) => emitEvent('invite:joined', data)),
       onEvent('invite:progress', (data) => emitEvent('invite:progress', data)),

@@ -121,7 +121,7 @@ describe('what comes along', () => {
     const ops = await copyRows(viewOf(rows), { keep, remove: CARL.pk, now: NOW, positions: new Map([[ANNA.pk, signed(ANNA, { lat: 2, ts: 60 })], [CARL.pk, signed(CARL, { lat: 9, ts: 99 })], [BEN.pk, signed(BEN, { lat: 3, ts: 1 })]]) })
     const out = Object.fromEntries(ops.map((o) => [o.key, o.value]))
     expect(JSON.stringify(out)).not.toContain(CARL.pk)
-    expect(Object.keys(out).map((k) => k.split(':')[0]).sort()).toEqual(['coowner', 'hidden', 'lastSeen', 'lastSeen', 'member', 'member', 'member', 'place', 'presence', 'seeder', 'transition', 'watcher'])
+    expect(Object.keys(out).map((k) => k.split(':')[0]).sort()).toEqual(['coowner', 'hidden', 'lastSeen', 'lastSeen', 'member', 'member', 'member', 'place', 'presence', 'transition', 'watcher'])
     expect(out['lastSeen:' + ANNA.pk].lat).toBe(2)
     expect(out['member:' + BEN.pk]).toBe(rows['member:' + BEN.pk])
     expect(ops.every((o) => copiedRowOk(o.key, o.value))).toBe(true)
