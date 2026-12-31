@@ -2,11 +2,11 @@
 
 stdenv.mkDerivation rec {
   pname = "pearcircle-watch";
-  version = "1.1.15";
+  version = "1.1.16";
 
   src = fetchurl {
     url = "https://github.com/peerloomllc/pearcircle/releases/download/v${version}/pearcircle-watch_${version}_amd64.deb";
-    hash = "sha256-5+Eesar8OIBEqyAX8yfYQJWeK/lY7RdqkCuKqMJN5ec=";
+    hash = "sha256-H/d3sNsy5xo9SjtYUtgziByB5UDd4o7S24ZoGsWvxZ4=";
   };
 
   nativeBuildInputs = [ dpkg autoPatchelfHook makeWrapper ];

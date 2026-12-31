@@ -1,5 +1,42 @@
 [
   {
+    "version": "1.1.16",
+    "sections": [
+      {
+        "title": "New features",
+        "items": [
+          "When you remove someone, your circle gets new keys, so that person can't receive your location any more. \"Change keys\" in Settings does the same without removing anyone. Everyone in the circle needs this version for it.",
+          "Android: PearCircle explains what it uses your location for before Android asks."
+        ]
+      },
+      {
+        "title": "Improvements",
+        "items": [
+          "PeerLoom Seeder replaces the old PearCircle Seeder, which stops working with this version. If you use one, install PeerLoom Seeder and pair it in Settings.",
+          "Only you can change your own name and photo.",
+          "The reminder on your phone now says who can see you.",
+          "Your location history stays on your phone. It's no longer copied into iCloud or Google backups, and leaving a circle deletes its data from your phone. You can save a backup of your circles yourself in Settings.",
+          "Leaving or deleting a circle also reaches people who were offline at that moment.",
+          "Text is easier to read and follows your phone's text size, buttons are easier to tap, and you can zoom in with two fingers.",
+          "Android: PearCircle asks for fewer permissions.",
+          "Computer: the watcher opens with a link that works only once."
+        ]
+      },
+      {
+        "title": "Bug fixes",
+        "items": [
+          "iPhone: the screen no longer stays empty when you come back after a while.",
+          "iPhone: pausing every circle now also stops recording drives.",
+          "Android: a pause ends on time, even if you don't open PearCircle.",
+          "Android: sharing starts again by itself on more phones after it was stopped in the background.",
+          "Two phones that connected to each other at the same moment could stop updating for about 20 seconds.",
+          "A phone that had lost its latest entries can write in its circles again.",
+          "An invite link opens the join page right away, also when PearCircle was closed."
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.1.15",
     "sections": [
       {
@@ -167,37 +204,6 @@
         "title": "Bug fixes",
         "items": [
           "Fixed a rare crash that could stop the app from syncing until it was reopened."
-        ]
-      }
-    ]
-  },
-  {
-    "version": "1.1.6",
-    "sections": [
-      {
-        "title": "New features",
-        "items": [
-          "**Back up your circles to PeerLoom Seeder.** PeerLoom Seeder is one seeder app for all your PeerLoom apps. Pair it with PearCircle by scanning its QR code. It keeps a copy of your circles so members can catch up even when nobody else's phone is online. Your circles stay private: the seeder can't read names or places.",
-          "**Choose which circles to back up.** Each circle has its own switch. Any member can add a seeder to a circle. Only the person who added it, the owner or a co-owner can remove it.",
-          "**Already have a PearCircle Seeder?** It keeps working. You can keep using it, switch to PeerLoom Seeder or use both."
-        ]
-      },
-      {
-        "title": "Improvements",
-        "items": [
-          "**One place for seeders.** Settings now shows all your seeders in one list. The same Scan button pairs either kind of seeder.",
-          "**Clearer feedback.** Pairing with a seeder or stopping one now shows a progress screen, then closes when it's done. If something goes wrong you see what happened, and you never get a \"Paired\" message for a pairing that failed.",
-          "**Seeders that sit behind a home router now connect.** If a direct connection fails, PearCircle reaches the seeder through the relay.",
-          "**Faster setup.** Seeders that are offline no longer slow things down."
-        ]
-      },
-      {
-        "title": "Bug fixes",
-        "items": [
-          "Seeders you stopped using no longer stay in your list.",
-          "When you stop using a seeder, it keeps your backup for 7 days in case another member still uses it.",
-          "The relay switch in Settings sometimes didn't appear after the app started. It now always shows.",
-          "Desktop seeder downloads are back on the latest release, and the seeder's update check no longer offers an older version"
         ]
       }
     ]
