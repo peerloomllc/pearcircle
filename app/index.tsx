@@ -2226,6 +2226,14 @@ export default function Index() {
           webViewLoaded.current = false
           webViewRef.current?.reload()
         }}
+        // The same on iPhone: iOS ends the page's process while the app waits in the
+        // background, and without this the screen stays black. reload() would ask for
+        // PAGE_URL itself, which never loads, so a new WebView gets the page again.
+        onContentProcessDidTerminate={() => {
+          console.warn('[webview] content process ended -> new WebView')
+          webViewLoaded.current = false
+          setWebViewKey((k) => k + 1)
+        }}
         style={{ flex: 1, backgroundColor: '#111' }}
         originWhitelist={['*']}
         javaScriptEnabled
