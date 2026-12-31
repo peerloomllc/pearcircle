@@ -13,7 +13,7 @@ import { colors, typography, spacing, radius } from '../theme.js'
 export function RepairBanner ({ count, circleName, onRepair, onDismiss }) {
   const headline = count > 1 ? `${count} circles need repair` : `${circleName || 'A circle'} needs repair`
   return (
-    <div style={{
+    <div data-theme='dark' style={{
       position: 'absolute', top: 0, left: 0, right: 0, zIndex: 50,
       padding: `calc(env(safe-area-inset-top, 24px) + ${spacing.sm}px) ${spacing.base}px ${spacing.sm}px`,
       background: 'rgba(26,26,26,0.92)',
@@ -87,7 +87,7 @@ export function RepairingBanner ({ count, circleName, needsRestart = false, esca
   // persisted flag brings it back next launch if the circle is still wedged.
   if (escalated) {
     return (
-      <div style={bannerStyle}>
+      <div data-theme='dark' style={bannerStyle}>
         {onDismiss && (
           <button
             onClick={onDismiss}
@@ -132,7 +132,7 @@ export function RepairingBanner ({ count, circleName, needsRestart = false, esca
     ? 'Still working on it. It retries automatically while the app is open.'
     : 'This can take a while. Your circle will catch up in the background.'
   return (
-    <div style={bannerStyle}>
+    <div data-theme='dark' style={bannerStyle}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, padding: `0 ${spacing.lg}px` }}>
         {/* Spinner runs in the staged case too: the rebuild retries on every
             foreground now, so it's genuinely still in progress rather than
