@@ -9177,8 +9177,10 @@ function ChangeKeysSheet ({ circleId, circleName, remove = null, onDone, onClose
       else setError(r?.error || 'Could not read the circle')
     })
   }, [circleId, remove?.pubkey])
-  const names = (old) => (people ?? []).filter((p) => p.old === old).map((p) => p.name)
+  const names = (old) => (people ?? []).filter((p) => p.old === old && !p.watcher).map((p) => p.name)
   const along = names(false)
+  // Nothing says which version a watching computer has.
+  const computers = (people ?? []).filter((p) => p.watcher).map((p) => p.name)
   const old = names(true)
   const they = old.length === 1 ? old[0] : 'they'
   const extra = { display: 'block', marginTop: spacing.sm }
@@ -9188,6 +9190,7 @@ function ChangeKeysSheet ({ circleId, circleName, remove = null, onDone, onClose
       message={<>
         {remove && <>{remove.name} gets nothing new from now on, but keeps what was shared before. </>}
         The circle gets new keys. {along.length > 0 && <>{joinNames(along)} {along.length === 1 ? 'comes' : 'come'} along automatically. </>}
+        {computers.length > 0 && <>{joinNames(computers)} {computers.length === 1 ? 'comes along once it has' : 'come along once they have'} the newest PearCircle. </>}
         Open invite links stop working.
         {!remove && <span style={extra}>People you removed before get nothing new either.</span>}
         {old.length > 0 && (
