@@ -2,6 +2,7 @@
 // now, automatic backup (Android), restore on a fresh install, and the
 // reminder when the last backup is old.
 import { useCallback, useEffect, useState } from 'react'
+import { ErrorPopup } from './Popup.jsx'
 import { colors, typography, spacing, radius } from '../theme.js'
 
 // main.jsx assigns window.pear after this module is imported, so resolve
@@ -48,7 +49,7 @@ export function useBackupStatus (active = true) {
 }
 
 // Password + confirm. Calls onSubmit(password) once both match.
-function PasswordForm ({ intro, submitLabel, busy, error, onSubmit, onCancel }) {
+function PasswordForm ({ intro, submitLabel, busy, error, onErrorClose, onSubmit, onCancel }) {
   const [pw, setPw] = useState('')
   const [pw2, setPw2] = useState('')
   const [localError, setLocalError] = useState(null)
@@ -61,9 +62,9 @@ function PasswordForm ({ intro, submitLabel, busy, error, onSubmit, onCancel }) 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.sm, marginTop: spacing.sm }}>
       <p style={muted}>{intro}</p>
-      <input style={input} type='password' autoComplete='new-password' placeholder='Backup password' value={pw} onChange={(e) => setPw(e.target.value)} />
-      <input style={input} type='password' autoComplete='new-password' placeholder='Type it again' value={pw2} onChange={(e) => setPw2(e.target.value)} />
-      {(localError || error) && <p style={errorText}>{localError || error}</p>}
+      <input style={input} type='password' autoComplete='new-password' placeholder='Backup password' aria-label='Backup password' value={pw} onChange={(e) => setPw(e.target.value)} />
+      <input style={input} type='password' autoComplete='new-password' placeholder='Type it again' aria-label='Backup password again' value={pw2} onChange={(e) => setPw2(e.target.value)} />
+      <ErrorPopup text={localError || error} onClose={() => { setLocalError(null); onErrorClose() }} />
       <div style={{ display: 'flex', gap: spacing.sm }}>
         <button style={secondaryBtn} disabled={busy} onClick={onCancel}>Cancel</button>
         <button style={primaryBtn} disabled={busy} onClick={submit}>{busy ? 'Working...' : submitLabel}</button>
@@ -119,11 +120,11 @@ export function RestoreBackupFlow ({ onCancel, before }) {
         ? <button style={primaryBtn} onClick={pick}>Choose backup file</button>
         : (
           <>
-            <input style={input} type='password' autoComplete='current-password' placeholder='Backup password' value={pw} onChange={(e) => setPw(e.target.value)} />
+            <input style={input} type='password' autoComplete='current-password' placeholder='Backup password' aria-label='Backup password' value={pw} onChange={(e) => setPw(e.target.value)} />
             <button style={primaryBtn} disabled={busy || !pw} onClick={restore}>{busy ? 'Restoring...' : 'Restore'}</button>
           </>
           )}
-      {error && <p style={errorText}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
       {onCancel && <button style={textBtn} disabled={busy} onClick={onCancel}>Cancel</button>}
     </div>
   )
@@ -194,6 +195,7 @@ export function BackupSection ({ active }) {
           submitLabel='Save backup'
           busy={busy}
           error={error}
+          onErrorClose={() => setError(null)}
           onSubmit={backUpNow}
           onCancel={() => { setMode(null); setError(null) }}
         />
@@ -204,6 +206,7 @@ export function BackupSection ({ active }) {
           submitLabel='Choose folder'
           busy={busy}
           error={error}
+          onErrorClose={() => setError(null)}
           onSubmit={enableAuto}
           onCancel={() => { setMode(null); setError(null) }}
         />
@@ -264,7 +267,7 @@ const input = {
   border: `1px solid ${colors.edge}`,
   borderRadius: radius.md,
   color: colors.text.primary,
-  fontSize: 15, fontFamily: typography.fontFamily,
+  fontSize: 16, fontFamily: typography.fontFamily,
   boxSizing: 'border-box',
 }
 

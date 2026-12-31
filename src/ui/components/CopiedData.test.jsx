@@ -44,7 +44,9 @@ test('it also shows when the shell finds out later, and a failure can be tried a
 
   answers['shell:startOver'] = { ok: false, error: 'no space left' }
   await tap('Start on this phone')
-  expect(container.textContent).toContain('no space left')
+  expect(document.querySelector('[role=alertdialog]').textContent).toBe('That did not workno space leftOK')
+  await act(async () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'OK').click())
+  expect(document.querySelector('[role=alertdialog]')).toBeNull()
   expect(container.textContent).toContain('Start on this phone')
 })
 

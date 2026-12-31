@@ -13,8 +13,9 @@
 // Persistence is handled by the parent via onComplete; this component is
 // stateless across launches and just renders a 4-step wizard.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { colors, typography, spacing, radius } from '../theme.js'
+import { ErrorPopup, useWindowKeys } from './Popup.jsx'
 import { RestoreBackupFlow } from './BackupSection.jsx'
 import { CircleMap, SleepingShare, InviteCircle } from './SetupPictures.jsx'
 
@@ -29,6 +30,8 @@ export function OnboardingFlow ({ profile, battery = { supported: null, exempt: 
   const [name, setName] = useState(profile?.displayName ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
+  const box = useRef(null)
+  useWindowKeys(box, () => {})
 
   // Hydrate name when profile loads (profile prop may arrive after mount).
   useEffect(() => {
@@ -74,7 +77,7 @@ export function OnboardingFlow ({ profile, battery = { supported: null, exempt: 
 
   return (
     <div style={scrim}>
-      <div style={card}>
+      <div ref={box} data-popup tabIndex={-1} role='dialog' aria-modal='true' aria-label='Welcome to PearCircle' style={card}>
         {step === 0 && (
           <>
             <CircleMap />
@@ -112,9 +115,10 @@ export function OnboardingFlow ({ profile, battery = { supported: null, exempt: 
               value={name}
               onChange={(e) => { setName(e.target.value); setError(null) }}
               placeholder='Your name'
+              aria-label='Your name'
               maxLength={64}
             />
-            {error && <div style={errorText}>{error}</div>}
+            <ErrorPopup text={error} onClose={() => setError(null)} />
             <button style={primaryBtn} disabled={!name.trim() || saving} onClick={saveName}>
               {saving ? 'Saving...' : 'Continue'}
             </button>
@@ -165,7 +169,7 @@ const scrim = {
 const card = {
   width: '100%', maxWidth: 380,
   // The pictures make the card taller; scroll inside it on a short screen.
-  maxHeight: '100%', overflowY: 'auto', boxSizing: 'border-box',
+  maxHeight: '100%', overflowY: 'auto', boxSizing: 'border-box', outline: 'none',
   background: colors.surface.card,
   borderRadius: radius.lg,
   padding: `${spacing.lg + 8}px ${spacing.lg}px`,
@@ -206,13 +210,7 @@ const input = {
   border: `1px solid ${colors.edge}`,
   borderRadius: radius.md,
   color: colors.text.primary,
-  fontSize: 15, fontFamily: typography.fontFamily,
+  fontSize: 16, fontFamily: typography.fontFamily,
   boxSizing: 'border-box',
 }
 
-const errorText = {
-  ...typography.caption,
-  color: colors.error,
-  margin: 0,
-  textAlign: 'center',
-}

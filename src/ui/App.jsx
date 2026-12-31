@@ -23,6 +23,9 @@ import { BackupSection, useBackupStatus, lastBackupAt, BACKUP_REMINDER_MS } from
 import { Tour } from './components/Tour.jsx'
 import { scanQr as scanQrInPage } from './scanQr.js'
 import { RepairBanner, RepairingBanner, RepairConfirmModal, REPAIR_ESCALATE_MS } from './components/RepairBanners.jsx'
+import { Popup, ErrorPopup, useWindowKeys, useShown } from './components/Popup.jsx'
+import { _backStack, pushBackHandler, useBackHandler } from './lib/back.js'
+import { zoomBackOnMap } from './lib/zoom.js'
 import appConfig from '../../app.json'
 import RELEASE_NOTES from '../../whats-new.json'
 import { whatsNew, boldParts } from './whatsNew.js'
@@ -187,6 +190,16 @@ if (typeof document !== 'undefined' && !document.getElementById('pearcircle-tap-
   document.head.appendChild(styleEl)
 }
 
+// Nothing moves when the phone or computer asks for less motion.
+if (typeof document !== 'undefined' && !document.getElementById('pearcircle-less-motion')) {
+  const styleEl = document.createElement('style')
+  styleEl.id = 'pearcircle-less-motion'
+  styleEl.textContent = `@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }`
+  document.head.appendChild(styleEl)
+}
+
 // Theme palette. CSS variables on :root provide the dark default (matches
 // pre-theme behavior, no flash on cold start). [data-theme="light"]
 // overrides every variable in the light palette. JS toggles by setting
@@ -310,38 +323,7 @@ function haptic (kind) {
   try { pear.call('shell:haptic', { kind }) } catch {}
 }
 
-// Module-level LIFO stack for hardware-back handlers. Each component
-// that wants to claim back uses useBackHandler() to push its handler
-// while it's "active" (sheet open, focus set, etc.). The shell's
-// BackHandler emits a `back:pressed` event; App walks this stack
-// from the top (most recently pushed = innermost UI), and the first
-// handler to return true consumes the event. If none consume, App
-// falls through to `shell:exitApp`. Mirrors React's render-order
-// nesting so an inner sheet/modal naturally dismisses first.
-const _backStack = []
-// For code outside React (the QR scanner): push a handler, get back a remover.
-function pushBackHandler (fn) {
-  _backStack.push(fn)
-  return () => {
-    const i = _backStack.lastIndexOf(fn)
-    if (i >= 0) _backStack.splice(i, 1)
-  }
-}
 const scanQr = () => scanQrInPage(pear.call, pushBackHandler)
-
-function useBackHandler (handler, active = true) {
-  const handlerRef = useRef(handler)
-  useEffect(() => { handlerRef.current = handler }, [handler])
-  useEffect(() => {
-    if (!active) return
-    const wrapped = () => handlerRef.current?.()
-    _backStack.push(wrapped)
-    return () => {
-      const i = _backStack.lastIndexOf(wrapped)
-      if (i >= 0) _backStack.splice(i, 1)
-    }
-  }, [active])
-}
 
 // Inject MapLibre's stylesheet exactly once per page. esbuild's
 // --loader:.css=text drops the CSS into the JS bundle as a string so we
@@ -1084,7 +1066,9 @@ function NoteSections ({ sections }) {
 }
 
 function WhatsNewModal ({ sections, all = false, onClose }) {
+  const box = useRef(null)
   useBackHandler(useCallback(() => { onClose(); return true }, [onClose]))
+  useWindowKeys(box, onClose)
   // Seen once it is on screen.
   useEffect(() => { try { localStorage.setItem(WHATS_NEW_KEY, APP_VERSION) } catch {} }, [])
   return createPortal(
@@ -1093,7 +1077,8 @@ function WhatsNewModal ({ sections, all = false, onClose }) {
       display: 'flex', alignItems: 'center', justifyContent: 'center',
       background: 'rgba(0,0,0,0.75)', padding: spacing.lg,
     }}>
-      <div role='dialog' aria-label="What's new in PearCircle" style={{
+      <div ref={box} data-popup tabIndex={-1} role='dialog' aria-modal='true' aria-label="What's new in PearCircle" style={{
+        outline: 'none',
         width: '100%', maxWidth: 360, maxHeight: '80vh',
         fontFamily: typography.fontFamily,
         background: colors.surface.card, borderRadius: radius.lg, padding: spacing.lg,
@@ -1133,6 +1118,9 @@ function WhatsNewModal ({ sections, all = false, onClose }) {
 // later / Already donated) dismiss + persist shown=true so the modal
 // only fires once per install.
 function DonationReminderModal ({ onDismiss, onDonate }) {
+  const box = useRef(null)
+  useBackHandler(() => { onDismiss(); return true })
+  useWindowKeys(box, onDismiss)
   return (
     <div style={{
       position: 'fixed', inset: 0, zIndex: 360,
@@ -1140,8 +1128,8 @@ function DonationReminderModal ({ onDismiss, onDonate }) {
       background: 'rgba(0,0,0,0.75)',
       padding: spacing.lg,
     }}>
-      <div style={{
-        width: '100%', maxWidth: 360,
+      <div ref={box} data-popup tabIndex={-1} role='dialog' aria-modal='true' aria-label='Enjoying PearCircle?' style={{
+        width: '100%', maxWidth: 360, maxHeight: '100%', overflowY: 'auto', boxSizing: 'border-box', outline: 'none',
         background: colors.surface.card,
         borderRadius: radius.lg,
         padding: `${spacing.lg + 8}px ${spacing.lg}px`,
@@ -1201,6 +1189,8 @@ function DonationReminderModal ({ onDismiss, onDonate }) {
 // permission tier) and on iOS for users whose status is already
 // determined.
 function PermissionPrimingModal ({ onContinue }) {
+  const box = useRef(null)
+  useWindowKeys(box, () => {})
   return (
     <div style={{
       position: 'fixed', inset: 0, zIndex: 350,
@@ -1208,8 +1198,8 @@ function PermissionPrimingModal ({ onContinue }) {
       background: 'rgba(0,0,0,0.65)',
       padding: spacing.lg,
     }}>
-      <div style={{
-        width: '100%', maxWidth: 360,
+      <div ref={box} data-popup tabIndex={-1} role='dialog' aria-modal='true' aria-label='Location access' style={{
+        width: '100%', maxWidth: 360, maxHeight: '100%', overflowY: 'auto', boxSizing: 'border-box', outline: 'none',
         background: colors.surface.card,
         borderRadius: radius.lg,
         padding: spacing.lg,
@@ -1501,44 +1491,17 @@ function SyncInterruptedBanner ({ onDismiss }) {
 // owner deleted it (kind 'deleted', circle:deleted) or the owner removed
 // this member (kind 'removed', circle:removed-self). One-shot per circle:
 // dismiss runs circle:cleanup-deleted on the worklet side which frees
-// local state and removes the circle from the dropdown / sheets. zIndex
-// sits above SheetContainer (100) and the BottomSheet (200) so the user
-// can't miss it. Brand-aligned plain styling — no icons, no extra chrome.
+// local state and removes the circle from the dropdown / sheets.
 function CircleDeletedNotice ({ circleName, kind = 'deleted', onDismiss }) {
+  const name = <strong style={{ color: colors.text.primary, fontWeight: 400 }}>{circleName}</strong>
   return (
-    <div style={{
-      position: 'fixed', inset: 0, zIndex: 300,
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'rgba(0,0,0,0.6)',
-      padding: spacing.lg,
-    }}>
-      <div style={{
-        background: colors.surface.elevated,
-        borderRadius: radius.lg,
-        padding: spacing.lg,
-        maxWidth: 400, width: '100%',
-        border: `1px solid ${colors.border}`,
-      }}>
-        <div style={{ ...typography.heading, color: colors.text.primary, marginBottom: spacing.sm, textAlign: 'center' }}>
-          {kind === 'removed' ? 'Removed from circle' : 'Circle deleted'}
-        </div>
-        <div style={{ ...typography.body, color: colors.text.secondary, marginBottom: spacing.lg }}>
-          {kind === 'removed'
-            ? <>You were removed from the circle <strong style={{ color: colors.text.primary, fontWeight: 400 }}>{circleName}</strong>. It's been removed from your circles. You can rejoin if you still have an invite link.</>
-            : <>The circle <strong style={{ color: colors.text.primary, fontWeight: 400 }}>{circleName}</strong> was deleted. It's been removed from your circles.</>}
-        </div>
-        <button
-          onClick={onDismiss}
-          style={{
-            width: '100%', padding: '12px', borderRadius: radius.md,
-            background: colors.primary, color: colors.text.onPrimary,
-            border: 'none', cursor: 'pointer',
-            fontFamily: typography.fontFamily, fontWeight: 400, fontSize: 14,
-          }}>
-          OK
-        </button>
-      </div>
-    </div>
+    <Popup
+      title={kind === 'removed' ? 'Removed from circle' : 'Circle deleted'}
+      text={kind === 'removed'
+        ? <>You were removed from the circle {name}. It's been removed from your circles. You can rejoin if you still have an invite link.</>
+        : <>The circle {name} was deleted. It's been removed from your circles.</>}
+      onClose={onDismiss}
+    />
   )
 }
 
@@ -1548,49 +1511,15 @@ function CircleDeletedNotice ({ circleName, kind = 'deleted', onDismiss }) {
 // circles. "Later" defers within the session.
 function MigrationNudgeModal ({ nudge, busy = false, onJoin, onLater }) {
   return (
-    <div style={{
-      position: 'fixed', inset: 0, zIndex: 300,
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'rgba(0,0,0,0.6)', padding: spacing.lg,
-    }}>
-      <div style={{
-        background: colors.surface.elevated, borderRadius: radius.lg,
-        padding: spacing.lg, maxWidth: 400, width: '100%',
-        border: `1px solid ${colors.border}`,
-      }}>
-        <div style={{ ...typography.heading, color: colors.text.primary, marginBottom: spacing.sm, textAlign: 'center' }}>
-          Your group moved
-        </div>
-        <div style={{ ...typography.body, color: colors.text.secondary, marginBottom: spacing.lg }}>
-          The owner recreated <strong style={{ color: colors.text.primary, fontWeight: 400 }}>{nudge.name}</strong> on a fresh start. Join the new circle to keep sharing — your old copy is left behind automatically.
-        </div>
-        <button
-          data-haptic='light'
-          onClick={onJoin}
-          disabled={busy}
-          style={{
-            width: '100%', padding: '12px', borderRadius: radius.md,
-            background: colors.primary, color: colors.text.onPrimary,
-            border: 'none', cursor: busy ? 'default' : 'pointer',
-            fontFamily: typography.fontFamily, fontWeight: 500, fontSize: 14,
-            opacity: busy ? 0.7 : 1, marginBottom: spacing.sm,
-          }}>
-          {busy ? 'Joining...' : 'Join the new circle'}
-        </button>
-        <button
-          onClick={onLater}
-          disabled={busy}
-          style={{
-            width: '100%', padding: '12px', borderRadius: radius.md,
-            background: 'transparent', color: colors.text.secondary,
-            border: `1px solid ${colors.border}`, cursor: busy ? 'default' : 'pointer',
-            fontFamily: typography.fontFamily, fontWeight: 400, fontSize: 14,
-            opacity: busy ? 0.5 : 1,
-          }}>
-          Later
-        </button>
-      </div>
-    </div>
+    <Popup
+      title='Your group moved'
+      text={<>The owner recreated <strong style={{ color: colors.text.primary, fontWeight: 400 }}>{nudge.name}</strong> on a fresh start. Join the new circle to keep sharing - your old copy is left behind automatically.</>}
+      busy={busy}
+      confirmLabel='Join the new circle'
+      onConfirm={onJoin}
+      closeLabel='Later'
+      onClose={onLater}
+    />
   )
 }
 
@@ -1599,9 +1528,11 @@ function MigrationNudgeModal ({ nudge, busy = false, onJoin, onLater }) {
 // in DOM when closed (a touch wasteful for ProfileView's effects, but
 // avoids a remount-and-relayout per open).
 function SheetContainer ({ open, children }) {
+  useEffect(() => { if (!open) zoomBackOnMap() }, [open])
   return (
     <div
       aria-hidden={!open}
+      data-page={open || undefined}
       style={{
         position: 'fixed', inset: 0, zIndex: 100,
         background: colors.surface.base,
@@ -1667,7 +1598,7 @@ function CreateView ({ open = true, onClose, onCreated }) {
         <BackBar onBack={finish} title={result.name} />
         <p style={s.muted}>Circle created. Share the QR code or paste the link:</p>
         <QrImage text={result.invite} />
-        <textarea style={s.inviteBox} readOnly value={result.invite} onFocus={(e) => e.target.select()} />
+        <textarea aria-label='Invite link' style={s.inviteBox} readOnly value={result.invite} onFocus={(e) => e.target.select()} />
         <ShareButton text={result.invite} />
         <button style={{ ...s.primaryBtn, marginTop: spacing.md }} onClick={finish}>Done</button>
       </div>
@@ -1686,6 +1617,7 @@ function CreateView ({ open = true, onClose, onCreated }) {
           pin tap after cold start. Tapping the input is one extra step
           when the sheet does open, which is fine. */}
       <input
+        aria-label='Circle name'
         style={s.input}
         value={name}
         onChange={(e) => setName(e.target.value)}
@@ -1695,7 +1627,7 @@ function CreateView ({ open = true, onClose, onCreated }) {
       <button style={s.primaryBtn} disabled={!name.trim() || creating} onClick={submit}>
         {creating ? 'Creating...' : 'Create'}
       </button>
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
     </div>
   )
 }
@@ -1772,7 +1704,7 @@ function InviteShareView ({ circleId, circleName, onClose }) {
         {tab('member', 'Person')}
         {tab('watch', 'Desktop watcher')}
       </div>
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
       {!error && !result && <p style={s.muted}>Building invite...</p>}
       {result && !done && (
         <>
@@ -1783,7 +1715,7 @@ function InviteShareView ({ circleId, circleName, onClose }) {
             ? 'Anyone with this link can join until the circle gets new keys.'
             : `Works for one ${role === 'watch' ? 'computer' : 'person'}, until ${untilLabel(result.expiresAt)}.`}</p>
           <QrImage text={result.invite} />
-          <textarea style={s.inviteBox} readOnly value={result.invite} onFocus={(e) => e.target.select()} />
+          <textarea aria-label='Invite link' style={s.inviteBox} readOnly value={result.invite} onFocus={(e) => e.target.select()} />
           <ShareButton text={result.invite} />
         </>
       )}
@@ -1811,10 +1743,11 @@ function InviteShareView ({ circleId, circleName, onClose }) {
 
 // iOS-style sliding toggle switch. Fires a light haptic on flip. Used
 // for the seeder auto-follow control; reusable for any boolean setting.
-function ToggleSwitch ({ on, onChange, disabled = false }) {
+function ToggleSwitch ({ label, on, onChange, disabled = false }) {
   return (
     <button
       role='switch'
+      aria-label={label}
       aria-checked={on}
       disabled={disabled}
       onClick={() => {
@@ -1855,52 +1788,6 @@ async function plsCall (method, args) {
   return r
 }
 
-// The PeerLoom Seeder section's modal: a question with two buttons, a
-// spinner while something runs, or a result with one button.
-function SeederModal ({ title, text, busy = false, confirmLabel, danger = false, onConfirm, onClose, closeLabel = 'Cancel' }) {
-  return (
-    <div data-testid='pls-modal' style={{
-      position: 'fixed', inset: 0, zIndex: 300,
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'rgba(0,0,0,0.6)', padding: spacing.lg,
-    }}>
-      <div style={{
-        background: colors.surface.elevated, borderRadius: radius.lg,
-        padding: spacing.lg, maxWidth: 400, width: '100%',
-        border: `1px solid ${colors.border}`, textAlign: 'center',
-      }}>
-        {busy && (
-          <span data-testid='pls-modal-spinner' style={{
-            width: 28, height: 28, borderRadius: '50%', display: 'inline-block', marginBottom: spacing.md,
-            border: `3px solid ${colors.border}`, borderTopColor: colors.primary,
-            animation: 'pearcircle-focus-spin 0.8s linear infinite',
-          }} />
-        )}
-        <div style={{ ...typography.heading, color: colors.text.primary, marginBottom: text ? spacing.sm : 0 }}>{title}</div>
-        {text && <div style={{ ...typography.body, color: colors.text.secondary }}>{text}</div>}
-        {!busy && (onConfirm || onClose) && (
-          <div style={{ marginTop: spacing.lg }}>
-            {onConfirm && (
-              <button data-haptic='medium' onClick={onConfirm} style={{
-                width: '100%', padding: '12px', borderRadius: radius.md, border: 'none', cursor: 'pointer',
-                background: danger ? colors.error : colors.primary, color: colors.text.onPrimary,
-                fontFamily: typography.fontFamily, fontWeight: 500, fontSize: 14, marginBottom: spacing.sm,
-              }}>{confirmLabel}</button>
-            )}
-            {onClose && (
-              <button onClick={onClose} style={{
-                width: '100%', padding: '12px', borderRadius: radius.md, cursor: 'pointer',
-                background: 'transparent', color: colors.text.secondary, border: `1px solid ${colors.border}`,
-                fontFamily: typography.fontFamily, fontWeight: 400, fontSize: 14,
-              }}>{closeLabel}</button>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
 // The one seeder section: pair PeerLoom Seeder or an older PearCircle Seeder
 // with the same scan (the link says which), and list both.
 const OLD_SEEDER_LINK = 'pear://pearcircle/seeder-pair'
@@ -1917,7 +1804,7 @@ function SeederSection ({ active = true }) {
   const [link, setLink] = useState('')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState(null)
-  const [modal, setModal] = useState(null) // the SeederModal's props, or null
+  const [modal, setModal] = useState(null) // the Popup's props, or null
   const [pending, setPending] = useState({}) // seederKey:circleId -> the switch's new state
 
   const refresh = useCallback(async () => {
@@ -1961,7 +1848,7 @@ function SeederSection ({ active = true }) {
         : /timed out|did not answer/i.test(m)
           ? 'Could not reach the seeder. Check that its dashboard still shows the code, then try again. If it keeps failing, turn off WiFi and pair over cellular.'
           : m
-      setModal({ title: 'Could not pair', text, onClose: () => setModal(null), closeLabel: 'OK' })
+      setModal({ error: true, title: 'Could not pair', text, onClose: () => setModal(null), closeLabel: 'OK' })
     }
     setBusy(false); refresh()
   }
@@ -1997,7 +1884,7 @@ function SeederSection ({ active = true }) {
       }
     } catch (e) {
       await refresh()
-      setModal({ title: 'Could not stop', text: String(e?.message ?? e), onClose: close, closeLabel: 'OK' })
+      setModal({ error: true, title: 'Could not stop', text: String(e?.message ?? e), onClose: close, closeLabel: 'OK' })
     }
   }
 
@@ -2036,7 +1923,7 @@ function SeederSection ({ active = true }) {
         <div style={{ display: 'flex', gap: spacing.sm, marginTop: spacing.sm }}>
           <input value={link} onChange={(e) => setLink(e.target.value)} placeholder='Paste the seeder link'
             aria-label='Seeder pairing link' autoCapitalize='none' autoCorrect='off' spellCheck={false} autoFocus
-            style={{ flex: 1, minWidth: 0, padding: spacing.sm, fontSize: typography.caption.fontSize, borderRadius: radius.md,
+            style={{ flex: 1, minWidth: 0, padding: spacing.sm, fontSize: 16, borderRadius: radius.md,
               border: `1px solid ${colors.edge}`, background: colors.surface.input, color: colors.text.primary }} />
           <button onClick={() => pairWith(link)} disabled={busy || !link.trim()}
             style={{ padding: `${spacing.sm}px ${spacing.md}px`, borderRadius: radius.md, cursor: 'pointer',
@@ -2078,13 +1965,13 @@ function SeederSection ({ active = true }) {
                 )}
               </div>
               {p !== undefined && <span style={{ ...typography.caption, color: colors.text.muted }}>{p ? 'Adding...' : 'Removing...'}</span>}
-              <ToggleSwitch on={p !== undefined ? p : c.on} disabled={!c.canChange || busyRow} onChange={(v) => setCircle(sd.seederKey, c.circleId, v)} />
+              <ToggleSwitch label={c.name} on={p !== undefined ? p : c.on} disabled={!c.canChange || busyRow} onChange={(v) => setCircle(sd.seederKey, c.circleId, v)} />
             </div>
           ) })}
         </div>
       ))}
       <OldSeederRows active={active} reload={oldReload} />
-      {modal && createPortal(<SeederModal {...modal} />, document.body)}
+      {modal && <Popup key={modal.title} {...modal} />}
     </div>
   )
 }
@@ -2241,7 +2128,7 @@ function OldSeederRows ({ active = true, reload = 0 }) {
 
   return (
     <div>
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
       {seederRows.length > 0 && (
         <ul style={{ listStyle: 'none', padding: 0, margin: `${spacing.sm}px 0 0 0` }}>
           {seederRows.map((seeder) => {
@@ -2257,7 +2144,7 @@ function OldSeederRows ({ active = true, reload = 0 }) {
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: spacing.sm }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ ...typography.body, color: colors.text.primary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <div style={{ ...typography.body, color: colors.text.primary, overflowWrap: 'anywhere' }}>
                       {labelLine} <span style={{ ...typography.caption, color: colors.text.muted }}>(PearCircle Seeder)</span>
                     </div>
                     {seeder.heldCircles.length > 0 && (
@@ -2342,6 +2229,7 @@ function OldSeederRows ({ active = true, reload = 0 }) {
                     Auto-follow new circles
                   </span>
                   <ToggleSwitch
+                    label='Auto-follow new circles'
                     on={!!seeder.followed}
                     disabled={isPending}
                     onChange={() => toggleFollow(seeder)}
@@ -2530,6 +2418,7 @@ function JoinView ({ open = true, onClose, onJoined, initialInvite }) {
       ))}
       <label style={s.label}>Paste invite link</label>
       <textarea
+        aria-label='Invite link'
         style={s.textarea}
         value={invite}
         onChange={(e) => setInvite(e.target.value)}
@@ -2542,7 +2431,7 @@ function JoinView ({ open = true, onClose, onJoined, initialInvite }) {
       <button style={{ ...s.primaryBtn, marginTop: spacing.md }} disabled={!invite.trim() || joining} onClick={submit}>
         {joining ? 'Joining...' : 'Join'}
       </button>
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
     </div>
   )
 }
@@ -3491,7 +3380,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
             boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
           }}
         >
-          <span style={{ flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left' }}>{filterLabel}</span>
+          <span style={{ flex: 1, overflowWrap: 'anywhere', textAlign: 'left' }}>{filterLabel}</span>
           <span style={{ display: 'inline-flex', alignItems: 'center', color: colorsRaw.text.secondary, transform: menuOpen ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 200ms' }}>
             <CaretDown size={11} weight='thin' />
           </span>
@@ -3653,7 +3542,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
         style={{
           position: 'absolute',
           right: 16,
-          bottom: `calc(max(env(safe-area-inset-bottom, 0px), var(--android-nav-inset, 0px)) + 72px)`,
+          bottom: `calc(${BAR_BOTTOM} + 56px)`,
           width: 44, height: 44, borderRadius: '50%',
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           background: 'rgba(26,26,26,0.92)',
@@ -3692,7 +3581,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
             style={{
               position: 'absolute',
               right: 16,
-              bottom: `calc(max(env(safe-area-inset-bottom, 0px), var(--android-nav-inset, 0px)) + 128px)`,
+              bottom: `calc(${BAR_BOTTOM} + 112px)`,
               width: 44, height: 44, borderRadius: '50%',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
               background: 'rgba(26,26,26,0.92)',
@@ -3802,7 +3691,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
       )}
 
       {sheetOpen === 'members' && (
-        <BottomSheet onClose={() => setSheetOpen(null)}>
+        <BottomSheet label='Members' onClose={() => setSheetOpen(null)}>
           <h3 style={s.h3}>Members ({memberCount})</h3>
           {isSingleCircle && activeCircles[0]?.changingKeys && <p style={s.muted}>Changing keys...</p>}
           {memberCount === 0 ? (
@@ -3844,7 +3733,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
       )}
 
       {sheetOpen === 'places' && (
-        <BottomSheet onClose={() => setSheetOpen(null)}>
+        <BottomSheet label='Places' onClose={() => setSheetOpen(null)}>
           <h3 style={s.h3}>Places ({placeCount})</h3>
           {placeCount === 0 ? (
             <p style={s.muted}>No places yet.</p>
@@ -3872,7 +3761,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
             </ul>
           )}
           {actionTargetCircleId && !actionTargetWritable && (
-            <p style={s.muted}>Read-only until owner adds you as a writer.</p>
+            <p style={s.muted}>You can't change places yet. This unlocks by itself when another member's phone is online.</p>
           )}
         </BottomSheet>
       )}
@@ -3887,6 +3776,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
           muted={mutedPlaces.has(selectedPlace.circleId + ':' + selectedPlace.id)}
           busy={deletingPlaceId === selectedPlace.id}
           error={deleteError}
+          onErrorClose={() => setDeleteError(null)}
           onToggleMute={() => toggleMute(selectedPlace)}
           onShowOnMap={() => { setSelectedPlaceKey(null); setSheetOpen(null) }}
           onEdit={() => {
@@ -3908,7 +3798,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
       {/* Edit and delete-confirm hang off the place detail sheet rather than
           the list, so they survive the list sheet closing underneath. */}
       {editingPlace && (
-        <BottomSheet onClose={() => setEditingPlace(null)} zIndex={240}>
+        <BottomSheet label='Edit place' onClose={() => setEditingPlace(null)} zIndex={240}>
           {/* EditPlaceForm draws its own "Edit place" heading. */}
           <EditPlaceForm
             key={editingPlace.circleId + ':' + editingPlace.id}
@@ -3936,7 +3826,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
           informs those. Mounted independently of `sheetOpen` so a map
           long-press goes straight here. */}
       {showAddPlace && writableCircles.length > 0 && (
-        <BottomSheet onClose={closeAddPlace}>
+        <BottomSheet label='New place' onClose={closeAddPlace}>
           <h3 style={s.h3}>New place</h3>
           <AddPlaceForm
             key={pendingPlaceCoords ? `lp:${pendingPlaceCoords.lat}:${pendingPlaceCoords.lon}` : 'manual'}
@@ -4079,15 +3969,15 @@ function EditPlaceForm ({ initial, onCancel, onSaved }) {
       <label style={s.label}>Type</label>
       <PlaceTypePicker type={type} onPick={(t) => { setType(t); setTypeChanged(true) }} />
       <label style={s.label}>Name</label>
-      <input style={s.input} value={name} onChange={(e) => setName(e.target.value)} placeholder='Home' maxLength={64} autoFocus />
+      <input aria-label='Place name' style={s.input} value={name} onChange={(e) => setName(e.target.value)} placeholder='Home' maxLength={64} autoFocus />
       <label style={s.label}>Radius (metres)</label>
-      <input style={s.input} value={radius} onChange={(e) => setRadius(e.target.value)} inputMode='numeric' placeholder={String(OS_REGION_MIN_RADIUS_M)} />
+      <input aria-label='Radius in meters' style={s.input} value={radius} onChange={(e) => setRadius(e.target.value)} inputMode='numeric' placeholder={String(OS_REGION_MIN_RADIUS_M)} />
       <SmallPlaceWarning radius={radius} />
       <button style={s.primaryBtn} disabled={submitting} onClick={submit}>
         {submitting ? 'Saving...' : 'Save changes'}
       </button>
       <button style={s.secondaryBtn} onClick={onCancel}>Cancel</button>
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
     </div>
   )
 }
@@ -4185,15 +4075,15 @@ function AddPlaceForm ({ circles, preselect, myLastSeen, initialCoords, onCancel
       <label style={s.label}>Type</label>
       <PlaceTypePicker type={type} onPick={(t, label) => { setType(t); if (t && !name.trim()) setName(label) }} />
       <label style={s.label}>Name</label>
-      <input style={s.input} value={name} onChange={(e) => setName(e.target.value)} placeholder='Home' maxLength={64} autoFocus />
+      <input aria-label='Place name' style={s.input} value={name} onChange={(e) => setName(e.target.value)} placeholder='Home' maxLength={64} autoFocus />
       <label style={s.label}>Radius (metres)</label>
-      <input style={s.input} value={radiusText} onChange={(e) => setRadius(e.target.value)} inputMode='numeric' placeholder={String(OS_REGION_MIN_RADIUS_M)} />
+      <input aria-label='Radius in meters' style={s.input} value={radiusText} onChange={(e) => setRadius(e.target.value)} inputMode='numeric' placeholder={String(OS_REGION_MIN_RADIUS_M)} />
       <SmallPlaceWarning radius={radiusText} />
       <button style={s.primaryBtn} disabled={submitting || !coords || !targetCircleIds.length} onClick={submit}>
         {submitting ? 'Saving...' : targetCircleIds.length > 1 ? 'Save place in ' + targetCircleIds.length + ' circles' : 'Save place'}
       </button>
       <button style={s.secondaryBtn} onClick={onCancel}>Cancel</button>
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
     </div>
   )
 }
@@ -4948,7 +4838,7 @@ function renderBubble (root, member, selected, last, connected) {
   const src = avatarSrc(avatar)
   const inner = src
     ? `<img src="${escapeHtml(src)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
-    : `<div style="width:100%;height:100%;background:#2a3a3f;color:#cfe;display:flex;align-items:center;justify-content:center;font-size:${Math.round(size * 0.42)}px;font-weight:400;font-family:${typography.fontFamily};">${escapeHtml(initialsFor(label))}</div>`
+    : `<div style="width:100%;height:100%;background:#2a3a3f;color:#cfe;display:flex;align-items:center;justify-content:center;font-size:calc(${Math.round(size * 0.42)}px / var(--text-scale, 1));font-weight:400;font-family:${typography.fontFamily};">${escapeHtml(initialsFor(label))}</div>`
 
   // Battery overlay: small horizontal rectangle hanging just below the
   // bottom edge of the avatar circle. Pure DOM (no SVG) per the
@@ -4965,7 +4855,7 @@ function renderBubble (root, member, selected, last, connected) {
   // a unicode character avoids the zoom-dependent drift that bit us
   // last time we tried inline SVG inside a marker.
   const battBoltHtml = (batt == null || !battCharging) ? '' : (
-    `<div style="position:absolute;z-index:1;top:50%;left:50%;transform:translate(-50%,-50%);font-size:11px;line-height:1;color:#fff;text-shadow:0 0 2px rgba(0,0,0,0.9);font-family:${typography.fontFamily};pointer-events:none;">&#9889;</div>`
+    `<div style="position:absolute;z-index:1;top:50%;left:50%;transform:translate(-50%,-50%);font-size:calc(11px / var(--text-scale, 1));line-height:1;color:#fff;text-shadow:0 0 2px rgba(0,0,0,0.9);font-family:${typography.fontFamily};pointer-events:none;">&#9889;</div>`
   )
   const battHtml = batt == null ? '' : (
     `<div style="position:absolute;z-index:2;bottom:-5px;left:50%;transform:translateX(-50%);width:30px;height:14px;background:#1a1a1a;border:1px solid #888;border-radius:3px;box-sizing:border-box;overflow:hidden;pointer-events:none;">` +
@@ -5559,7 +5449,7 @@ function CirclesSection ({ active = true, onChanged }) {
         <p style={s.muted}>
           You're not in any circles yet. Create or join one from the circle menu on the map.
         </p>
-        {error && <p style={s.error}>{error}</p>}
+        <ErrorPopup text={error} onClose={() => setError(null)} />
         {recreateResult && (
           <RecreatedInviteModal result={recreateResult} onClose={() => setRecreateResult(null)} />
         )}
@@ -5597,6 +5487,7 @@ function CirclesSection ({ active = true, onChanged }) {
                 borderBottom: `1px solid ${colors.divider}`,
               }}>
                 <input
+                  aria-label='Circle name'
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
                   maxLength={64}
@@ -5608,7 +5499,7 @@ function CirclesSection ({ active = true, onChanged }) {
                     color: colors.text.primary,
                     border: `1px solid ${colors.edge}`,
                     borderRadius: radius.md,
-                    fontFamily: typography.fontFamily, fontSize: 14,
+                    fontFamily: typography.fontFamily, fontSize: 16,
                     outline: 'none',
                   }}
                 />
@@ -5649,7 +5540,7 @@ function CirclesSection ({ active = true, onChanged }) {
             }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: spacing.xs, minWidth: 0 }}>
-                  <span style={{ ...typography.body, color: colors.text.primary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name || CIRCLE_NAME_PENDING}</span>
+                  <span style={{ ...typography.body, color: colors.text.primary, overflowWrap: 'anywhere' }}>{c.name || CIRCLE_NAME_PENDING}</span>
                   {beingReplaced && <RecreateBadge label="Being replaced" tone="muted" />}
                   {isReplacement && <RecreateBadge label="New" tone="primary" />}
                 </div>
@@ -5764,7 +5655,7 @@ function CirclesSection ({ active = true, onChanged }) {
                   {c.watchers.map((w) => (
                     <div key={w.pubkey} style={{ display: 'flex', alignItems: 'center', gap: spacing.sm, marginTop: 2 }}>
                       <Desktop size={14} weight="regular" color={colors.text.secondary} />
-                      <span style={{ ...typography.caption, color: colors.text.primary, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{w.label}</span>
+                      <span style={{ ...typography.caption, color: colors.text.primary, flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{w.label}</span>
                       {c.writable && (
                         <button
                           onClick={() => { setError(null); setRemovingWatcher({ circleId: c.circleId, circleName: c.name, pubkey: w.pubkey, label: w.label, newKeys: c.canManage && c.keys.offered }) }}
@@ -5782,7 +5673,7 @@ function CirclesSection ({ active = true, onChanged }) {
           )
         })}
       </ul>
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
       {notice && <p style={{ ...typography.caption, color: colors.success, marginTop: spacing.sm }}>{notice}</p>}
       {confirmingFor && (() => {
         // Delete-confirmation guard (proposal 2026-06-17): if the owner is
@@ -6017,7 +5908,7 @@ function CircleFilesSection ({ active, onChanged }) {
         <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.sm, marginTop: spacing.sm, textAlign: 'left' }}>
           <p style={s.muted}>This file is password-protected.</p>
           <input
-            type='password' autoComplete='current-password' placeholder='File password'
+            type='password' autoComplete='current-password' placeholder='File password' aria-label='File password'
             value={importPw} onChange={(e) => setImportPw(e.target.value)}
             style={{ ...s.input, width: '100%', boxSizing: 'border-box' }}
           />
@@ -6038,7 +5929,7 @@ function CircleFilesSection ({ active, onChanged }) {
       </p>
       {[...list].sort((a, b) => byName(a.name, b.name)).map((c) => (
         <div key={c.circleId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, padding: `${spacing.sm}px 0`, borderBottom: `1px solid ${colors.divider}` }}>
-          <span style={{ ...typography.body, color: colors.text.primary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
+          <span style={{ ...typography.body, color: colors.text.primary, overflowWrap: 'anywhere' }}>{c.name}</span>
           <button
             onClick={() => { setError(null); setNotice(null); setExportingFor(c) }}
             style={{
@@ -6054,7 +5945,7 @@ function CircleFilesSection ({ active, onChanged }) {
         </div>
       ))}
       {importButton}
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
       {notice && <p style={{ ...typography.caption, color: colors.success, marginTop: spacing.sm }}>{notice}</p>}
       {exportingFor && (
         <ConfirmSheet
@@ -6065,7 +5956,7 @@ function CircleFilesSection ({ active, onChanged }) {
               This file contains your Place coordinates (like home and work). Only save it somewhere you trust, or add a password.
             </span>
             <input
-              type='password' autoComplete='new-password' placeholder='Password (optional)'
+              type='password' autoComplete='new-password' placeholder='Password (optional)' aria-label='Password'
               value={exportPw} onChange={(e) => setExportPw(e.target.value)}
               style={{ ...s.input, width: '100%', boxSizing: 'border-box', marginTop: spacing.sm }}
             />
@@ -6110,7 +6001,7 @@ function RecreateBadge ({ label, tone = 'muted' }) {
 // can share it with the members who need to rejoin (proposal 2026-06-17).
 function RecreatedInviteModal ({ result, onClose }) {
   return (
-    <BottomSheet onClose={onClose} zIndex={250}>
+    <BottomSheet label={result.imported ? 'Circle imported' : 'Circle recreated'} onClose={onClose} zIndex={250}>
       <h2 style={{ margin: `${spacing.sm}px 0 ${spacing.xs}px`, fontSize: 18, fontWeight: 400, color: colors.text.primary, textAlign: 'center' }}>
         {result.imported ? 'Circle imported' : 'Circle recreated'}
       </h2>
@@ -6139,7 +6030,7 @@ function RecreatedInviteModal ({ result, onClose }) {
         </div>
       )}
       <QrImage text={result.invite} />
-      <textarea style={s.inviteBox} readOnly value={result.invite} onFocus={(e) => e.target.select()} />
+      <textarea aria-label='Invite link' style={s.inviteBox} readOnly value={result.invite} onFocus={(e) => e.target.select()} />
       <ShareButton text={result.invite} title={'Join ' + (result.name || 'my PearCircle')} />
       <button
         onClick={onClose}
@@ -6388,6 +6279,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
         {editingName ? (
           <input
             autoFocus
+            aria-label='Your name'
             value={name}
             onChange={(e) => setName(e.target.value)}
             maxLength={64}
@@ -6416,10 +6308,10 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
       </div>
 
       {savedAt && <p style={s.muted}>Saved. Members in your circles will see the new profile shortly.</p>}
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
       </>)}
 
-      <Collapsible title='Circles' icon={UsersThree} open={openSection === 'circles'} onToggle={() => toggleSection('circles')} maxHeight='1200px'>
+      <Collapsible title='Circles' icon={UsersThree} open={openSection === 'circles'} onToggle={() => toggleSection('circles')}>
         <CirclesSection active={active && openSection === 'circles'} onChanged={onSaved} />
       </Collapsible>
 
@@ -6430,7 +6322,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
           ~30s of each background wake, so a drive never accumulates as one
           continuous fix stream (the trip machine needs >=60s of sustained
           motion). See the background-trip investigation, 2026-07. */}
-      <Collapsible title='Sharing' icon={Broadcast} open={openSection === 'sharing'} onToggle={() => toggleSection('sharing')} maxHeight='2400px'>
+      <Collapsible title='Sharing' icon={Broadcast} open={openSection === 'sharing'} onToggle={() => toggleSection('sharing')}>
         <LocationSharingSection active={active && openSection === 'sharing'} sharing={sharing} setSharingForCircle={setSharingForCircle} s={s} />
         <div style={{ borderTop: `1px solid ${colors.divider}`, marginTop: spacing.base, paddingTop: spacing.base }}>
           <p style={{ ...subLabel, marginTop: 0 }}>End a trip after a stop of</p>
@@ -6441,7 +6333,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
       {/* Notifications: trip-finished alerts (iPhones still receive trips
           shared by Android peers), low battery alerts about OTHER members'
           phones, and the daily open-the-app reminder. */}
-      <Collapsible title='Notifications' icon={BellSimple} open={openSection === 'notifications'} onToggle={() => toggleSection('notifications')} maxHeight='1600px'>
+      <Collapsible title='Notifications' icon={BellSimple} open={openSection === 'notifications'} onToggle={() => toggleSection('notifications')}>
         <TripNotificationsSection />
         <div style={{ borderTop: `1px solid ${colors.divider}`, marginTop: spacing.base, paddingTop: spacing.base }}>
           <BatteryAlertsSection />
@@ -6451,7 +6343,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
         </div>
       </Collapsible>
 
-      <Collapsible title='Backup' icon={DownloadSimple} open={openSection === 'backup'} onToggle={() => toggleSection('backup')} maxHeight='2400px'>
+      <Collapsible title='Backup' icon={DownloadSimple} open={openSection === 'backup'} onToggle={() => toggleSection('backup')}>
         <BackupSection active={active && openSection === 'backup'} />
         <CircleFilesSection active={active && openSection === 'backup'} onChanged={onSaved} />
       </Collapsible>
@@ -6461,7 +6353,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
           iOS, so it is hidden there. The 'battery' deep-link lands here. */}
       <div ref={stayingSyncRef} />
       {!IS_IOS && (
-        <Collapsible title='Staying in sync' icon={ArrowsClockwise} open={openSection === 'stayingSync'} onToggle={() => toggleSection('stayingSync')} maxHeight='3400px'>
+        <Collapsible title='Staying in sync' icon={ArrowsClockwise} open={openSection === 'stayingSync'} onToggle={() => toggleSection('stayingSync')}>
           <AutostartStatus active={active && openSection === 'stayingSync'} />
           {battery.supported && (
             <div style={{ marginTop: spacing.lg }}>
@@ -6484,7 +6376,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
                   </button>
                 </>
               )}
-              {batteryError && <p style={s.error}>{batteryError}</p>}
+              <ErrorPopup text={batteryError} onClose={() => setBatteryError(null)} />
             </div>
           )}
         </Collapsible>
@@ -6494,7 +6386,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
           besides a direct connection. Tall, because the PeerLoom Seeder list
           grows with every seeder and circle, and a clipped list hid the relay
           switch below it. */}
-      <Collapsible title='Seeders & relay' icon={HardDrives} open={openSection === 'seeders'} onToggle={() => toggleSection('seeders')} maxHeight='8000px'>
+      <Collapsible title='Seeders & relay' icon={HardDrives} open={openSection === 'seeders'} onToggle={() => toggleSection('seeders')}>
         <SeederSection active={active && openSection === 'seeders'} />
         {/* Renders nothing (heading included) on a build with no relay key. */}
         <div style={{ marginTop: spacing.xl }}>
@@ -6503,7 +6395,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
       </Collapsible>
       </>)}
 
-      <Collapsible title='Display & map' icon={Palette} open={openSection === 'display'} onToggle={() => toggleSection('display')} maxHeight='1600px'>
+      <Collapsible title='Display & map' icon={Palette} open={openSection === 'display'} onToggle={() => toggleSection('display')}>
         <p style={{ ...subLabel, marginTop: 0 }}>Theme</p>
         <ThemeToggleSection mode={themeMode} onChange={setThemeMode} />
         <p style={{ ...subLabel, marginTop: spacing.lg }}>Distance unit</p>
@@ -6517,7 +6409,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
           tiles to Display & map), so it only appears on debug builds. Gated
           on window.__pearDebug (set from __DEV__ by the shell). */}
       {typeof window !== 'undefined' && window.__pearDebug && (
-        <Collapsible title='Advanced' icon={Wrench} open={openSection === 'advanced'} onToggle={() => toggleSection('advanced')} maxHeight='1200px'>
+        <Collapsible title='Advanced' icon={Wrench} open={openSection === 'advanced'} onToggle={() => toggleSection('advanced')}>
           <p style={{ ...subLabel, marginTop: 0 }}>Debug</p>
           <button
             style={{ ...s.primaryBtn, marginTop: spacing.sm }}
@@ -6669,6 +6561,7 @@ function LocationSharingSection ({ active = true, sharing, setSharingForCircle, 
               isPending={isPending}
               expanded={expanded}
               error={err}
+              onErrorClose={() => setErrorByCircle((prev) => ({ ...prev, [c.circleId]: null }))}
               isLast={last}
               onExpand={() => setExpandedCircleId(expanded ? null : c.circleId)}
               onPause={(ms) => apply(c.circleId, false, ms ? Date.now() + ms : null)}
@@ -6707,7 +6600,7 @@ const PAUSE_DURATIONS = [
   { label: '24 hours', ms: 24 * 60 * 60_000 },
 ]
 
-function CircleSharingRow ({ circle, state, isPending, expanded, error, isLast, onExpand, onPause, onResume, tripOn = null, tripBusy = false, onTripToggle }) {
+function CircleSharingRow ({ circle, state, isPending, expanded, error, onErrorClose, isLast, onExpand, onPause, onResume, tripOn = null, tripBusy = false, onTripToggle }) {
   const paused = !state.enabled
   const remainingMs = paused && typeof state.expiresAt === 'number' ? state.expiresAt - Date.now() : null
   const subText = paused
@@ -6724,7 +6617,7 @@ function CircleSharingRow ({ circle, state, isPending, expanded, error, isLast, 
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{
             ...typography.body, color: colors.text.primary,
-            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            overflowWrap: 'anywhere',
           }}>
             {circle.name}
           </div>
@@ -6813,12 +6706,10 @@ function CircleSharingRow ({ circle, state, isPending, expanded, error, isLast, 
       {tripOn !== null && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 }}>
           <span style={{ ...typography.caption, color: colors.text.secondary }}>Share trips</span>
-          <ToggleSwitch on={tripOn} disabled={tripBusy} onChange={onTripToggle} />
+          <ToggleSwitch label='Share trips' on={tripOn} disabled={tripBusy} onChange={onTripToggle} />
         </div>
       )}
-      {error && (
-        <p style={{ ...typography.caption, color: colors.error, marginTop: spacing.xs, marginBottom: 0 }}>{error}</p>
-      )}
+      <ErrorPopup text={error} onClose={onErrorClose} />
     </div>
   )
 }
@@ -6928,7 +6819,7 @@ function TripNotificationsSection () {
       <span style={{ ...typography.caption, color: colors.text.secondary, flex: 1 }}>
         Notify when a circle member finishes a trip. Trips are still recorded either way.
       </span>
-      <ToggleSwitch on={enabled} onChange={toggle} />
+      <ToggleSwitch label='Notify when a circle member finishes a trip' on={enabled} onChange={toggle} />
     </div>
   )
 }
@@ -6978,7 +6869,7 @@ function BatteryAlertsSection () {
     <>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md }}>
         <span style={{ ...typography.caption, color: colors.text.primary, flex: 1 }}>Low battery alerts</span>
-        <ToggleSwitch on={enabled} onChange={toggle} />
+        <ToggleSwitch label='Low battery alerts' on={enabled} onChange={toggle} />
       </div>
       {/* The one thing the control itself can't convey: this is about OTHER
           people's phones. Without it "Alert me below 15%" reads as a warning
@@ -7056,7 +6947,7 @@ function RelaySection ({ subLabel }) {
       </p>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md }}>
         <span style={{ ...typography.caption, color: colors.text.primary, flex: 1 }}>Use the relay when a direct connection fails</span>
-        <ToggleSwitch on={useRelay} onChange={toggle} />
+        <ToggleSwitch label='Use the relay when a direct connection fails' on={useRelay} onChange={toggle} />
       </div>
     </div>
   )
@@ -7097,7 +6988,7 @@ function SyncReminderSection () {
       </p>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md }}>
         <span style={{ ...typography.caption, color: colors.text.primary, flex: 1 }}>Daily reminder</span>
-        <ToggleSwitch on={enabled} onChange={toggle} />
+        <ToggleSwitch label='Daily reminder' on={enabled} onChange={toggle} />
       </div>
       {IS_IOS && !enabled && (
         <p style={{ ...typography.caption, color: colors.text.secondary, margin: `${spacing.sm}px 0 0` }}>
@@ -7110,6 +7001,7 @@ function SyncReminderSection () {
           <div style={{ position: 'relative', width: '100%' }}>
             <input
               type='time'
+              aria-label='Reminder time'
               value={time}
               onChange={(e) => changeTime(e.currentTarget.value)}
               style={{
@@ -7118,7 +7010,7 @@ function SyncReminderSection () {
                 padding: '10px 38px 10px 12px', borderRadius: radius.sm,
                 background: colors.surface.input, color: colors.text.primary,
                 border: `1px solid ${colors.edge}`,
-                fontFamily: typography.fontFamily, fontSize: 14,
+                fontFamily: typography.fontFamily, fontSize: 16,
               }}
             />
             {/* Our own caret: native indicators are hidden (see the time-input
@@ -7314,7 +7206,7 @@ function TileStyleSection ({ url, onChange }) {
     color: colors.text.primary,
     border: `1px solid ${colors.edge}`,
     borderRadius: radius.md,
-    fontFamily: typography.monoFamily, fontSize: 13,
+    fontFamily: typography.monoFamily, fontSize: 16,
     outline: 'none',
     marginBottom: spacing.sm,
   }
@@ -7343,6 +7235,7 @@ function TileStyleSection ({ url, onChange }) {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder='MapTiler API key'
+            aria-label='MapTiler API key'
             spellCheck={false}
             autoCapitalize='off'
             autoCorrect='off'
@@ -7369,6 +7262,7 @@ function TileStyleSection ({ url, onChange }) {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder='https://...'
+            aria-label='Map address'
             spellCheck={false}
             autoCapitalize='off'
             style={inputStyle}
@@ -7417,7 +7311,7 @@ function TileStyleSection ({ url, onChange }) {
           </div>
         </>
       )}
-      {error && <p style={s.error}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
     </>
   )
 }
@@ -7633,7 +7527,7 @@ function RegionDownloadModal ({ onClose }) {
   }
 
   return (
-    <BottomSheet onClose={onClose} zIndex={420}>
+    <BottomSheet label='Download tiles' onClose={onClose} zIndex={420}>
       <div style={{ padding: `${spacing.lg}px ${spacing.lg}px ${spacing.base}px` }}>
         <div style={{ ...typography.heading, color: colors.text.primary, marginBottom: spacing.sm, textAlign: 'center' }}>
           Download tiles
@@ -7653,6 +7547,7 @@ function RegionDownloadModal ({ onClose }) {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder='e.g. Denver area'
+                aria-label='Area name'
                 disabled={running}
                 style={{
                   width: '100%', boxSizing: 'border-box',
@@ -7671,6 +7566,7 @@ function RegionDownloadModal ({ onClose }) {
               </div>
               <input
                 type='range'
+                aria-label='Maximum zoom'
                 min={10} max={15}
                 value={zMax}
                 disabled={running}
@@ -7691,9 +7587,7 @@ function RegionDownloadModal ({ onClose }) {
                 : `~${tileEstimate.toLocaleString()} tiles · ~${formatBytes(sizeEstimate)}`
               }
             </div>
-            {error && (
-              <div style={{ ...typography.caption, color: colors.error }}>{error}</div>
-            )}
+            <ErrorPopup text={error} onClose={() => setError(null)} />
             <div style={{ display: 'flex', gap: spacing.sm }}>
               {running ? (
                 <button
@@ -7778,9 +7672,9 @@ const LIGHTNING_WALLETS = [
 
 // Inline collapsible card. Mirrors PearGuard's AboutTab pattern: header
 // is a clickable row with a leading icon, title, and a chevron that
-// rotates 90deg when open. Body uses a max-height transition so it
-// animates instead of snapping.
-function Collapsible ({ title, icon: Icon, open, onToggle, maxHeight = '480px', children }) {
+// rotates 90deg when open. The body's grid row grows to its content, so
+// it animates and never cuts off larger text.
+function Collapsible ({ title, icon: Icon, open, onToggle, children }) {
   return (
     <div style={{
       background: colors.surface.elevated,
@@ -7818,12 +7712,13 @@ function Collapsible ({ title, icon: Icon, open, onToggle, maxHeight = '480px', 
         }}>&rsaquo;</span>
       </button>
       <div style={{
-        maxHeight: open ? maxHeight : '0px',
-        overflow: 'hidden',
-        transition: 'max-height 0.35s cubic-bezier(0.4, 0, 0.2, 1)',
+        display: 'grid', gridTemplateColumns: '100%', gridTemplateRows: open ? '1fr' : '0fr',
+        transition: 'grid-template-rows 0.35s cubic-bezier(0.4, 0, 0.2, 1)',
       }}>
-        <div style={{ padding: `0 ${spacing.base}px ${spacing.base}px` }}>
-          {children}
+        <div style={{ overflow: 'hidden', minHeight: 0, visibility: open ? 'visible' : 'hidden', transition: 'visibility 0.35s' }}>
+          <div style={{ padding: `0 ${spacing.base}px ${spacing.base}px` }}>
+            {children}
+          </div>
         </div>
       </div>
     </div>
@@ -8090,7 +7985,7 @@ function LightningWalletModal ({ detected = false, onClose }) {
     display: 'flex', alignItems: 'center', justifyContent: 'center', gap: spacing.sm,
   }
   return (
-    <BottomSheet onClose={onClose} zIndex={300}>
+    <BottomSheet label='Bitcoin Lightning' onClose={onClose} zIndex={300}>
       <div style={{ padding: `0 ${spacing.lg}px ${spacing.lg}px`, maxHeight: '80vh', overflowY: 'auto' }}>
         <div style={{ fontSize: 18, fontWeight: 400, color: colors.text.primary, marginBottom: spacing.xs + 2, textAlign: 'center', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, fontFamily: typography.fontFamily }}>
           <Lightning size={18} weight='thin' /> Bitcoin Lightning <Lightning size={18} weight='thin' />
@@ -8182,7 +8077,7 @@ function GeofenceDiagModal ({ diag, onClose }) {
     return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
   }
   return (
-    <BottomSheet onClose={onClose} zIndex={300}>
+    <BottomSheet label='Location health' onClose={onClose} zIndex={300}>
       <div style={{ padding: `0 ${spacing.lg}px ${spacing.lg}px`, maxHeight: '70vh', overflowY: 'auto' }}>
         <div style={{ fontSize: 18, fontWeight: 400, color: colors.text.primary, marginBottom: spacing.md, textAlign: 'center', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, fontFamily: typography.fontFamily }}>
           <MapPin size={18} weight='thin' /> Location health
@@ -8388,7 +8283,7 @@ function MemberDetailSheet ({ member, presence, transitions, placesById, isSelf 
 
   return (
     <>
-    <BottomSheet onClose={onClose}>
+    <BottomSheet label={member.displayName} onClose={onClose}>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: spacing.sm, paddingTop: spacing.sm, paddingBottom: spacing.base }}>
         <Avatar base64={member.avatar} label={member.displayName} size={80} />
         <h2 style={{ ...typography.heading, margin: 0, color: colors.text.primary }}>{member.displayName}</h2>
@@ -8456,7 +8351,7 @@ function MemberDetailSheet ({ member, presence, transitions, placesById, isSelf 
         <div style={{ marginTop: spacing.lg, padding: spacing.base, borderRadius: radius.md, border: `1px solid ${colors.border}` }}>
           <div style={{ ...typography.body, color: colors.text.primary }}>This circle's data is stuck</div>
           <div style={{ ...typography.caption, color: colors.text.secondary, marginTop: spacing.xs, lineHeight: 1.5 }}>
-            Your location and trips may have stopped updating. Repairing rebuilds this circle from your peers, so it can take a moment to reconnect before your sharing resumes. Your identity and history are kept.
+            Your location and trips may have stopped updating. Repairing loads this circle again from the other members' phones. Your sharing starts again when that is done. Your account and history are kept.
           </div>
           <button
             disabled={repairing}
@@ -8568,7 +8463,7 @@ function MemberDetailSheet ({ member, presence, transitions, placesById, isSelf 
           {coownerToggle === 'appoint'
             ? <>Make <strong>{member.displayName}</strong> a co-owner of <strong>{circleNameForRemoval}</strong>? Co-owners can rename, recreate and delete the circle, remove members and choose other co-owners. If the owner loses their phone, a co-owner keeps the circle running.</>
             : <><strong>{member.displayName}</strong> stops being a co-owner of <strong>{circleNameForRemoval}</strong> and stays a member.</>}
-          {coownerError && <div style={{ color: colors.error, marginTop: spacing.sm }}>{coownerError}</div>}
+          <ErrorPopup text={coownerError} onClose={() => setCoownerError(null)} />
         </>}
         confirmLabel={coownerToggle === 'appoint' ? 'Make co-owner' : 'Remove co-owner'}
         destructive={coownerToggle !== 'appoint'}
@@ -8594,7 +8489,7 @@ function MemberDetailSheet ({ member, presence, transitions, placesById, isSelf 
         title='Hide from circle?'
         message={<>
           Hide <strong>{member.displayName}</strong> in <strong>{circleNameForRemoval}</strong> for everyone? Use this for an old entry, like one left behind when someone reinstalled the app. Nobody is removed, and if they open PearCircle again they show up again by themselves.
-          {hideError && <div style={{ color: colors.error, marginTop: spacing.sm }}>{hideError}</div>}
+          <ErrorPopup text={hideError} onClose={() => setHideError(null)} />
         </>}
         confirmLabel='Hide'
         destructive={false}
@@ -8629,7 +8524,7 @@ function MemberDetailSheet ({ member, presence, transitions, placesById, isSelf 
         title='Remove from circle?'
         message={<>
           Remove <strong>{member.displayName}</strong> from <strong>{circleNameForRemoval}</strong>? They stop appearing on the map for everyone, and their device drops the circle.
-          {removeError && <div style={{ color: colors.error, marginTop: spacing.sm }}>{removeError}</div>}
+          <ErrorPopup text={removeError} onClose={() => setRemoveError(null)} />
         </>}
         confirmLabel='Remove'
         destructive
@@ -8847,9 +8742,7 @@ function TripsView ({ active, ownerPubkey, myPubkey, ownerName, distanceUnit, ti
             : "No trips visible. " + (ownerName || 'This member') + " hasn't shared trips with this circle yet."}
         </div>
       )}
-      {error && (
-        <div style={{ ...typography.body, color: colors.error }}>{error}</div>
-      )}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
 
       {trips != null && trips.length > 0 && (
         <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
@@ -9022,9 +8915,7 @@ function TripDetailView ({ startTs, ownerPubkey, myPubkey, ownerName, distanceUn
         )}
       </div>
 
-      {error && (
-        <div style={{ padding: spacing.lg, ...typography.body, color: colors.error }}>{error}</div>
-      )}
+      <ErrorPopup text={error} onClose={() => { setError(null); if (!trip) onBack() }} />
       <div ref={containerRef} style={{ flex: 1, minHeight: 320, background: colors.surface.base }} />
       {confirmingDelete && trip && (
         <ConfirmSheet
@@ -9072,11 +8963,11 @@ function formatAbsoluteTime (ts) {
 //   busy         — a place:delete IPC is in flight for this place
 //   error        — last delete error, if any
 //   onShowOnMap  — dismiss everything; the camera already flew here on open
-function PlaceDetailSheet ({ place, circleName, writable, muted, busy = false, error = null, onToggleMute, onShowOnMap, onEdit, onDelete, onClose }) {
+function PlaceDetailSheet ({ place, circleName, writable, muted, busy = false, error = null, onErrorClose, onToggleMute, onShowOnMap, onEdit, onDelete, onClose }) {
   if (!place) return null
   const Icon = placeIconFor(place) || MapPin
   return (
-    <BottomSheet onClose={onClose} zIndex={220}>
+    <BottomSheet label={place.name} onClose={onClose} zIndex={220}>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: spacing.sm, paddingTop: spacing.sm, paddingBottom: spacing.base }}>
         <Icon size={56} weight='thin' style={{ color: colors.text.secondary }} />
         <h2 style={{ ...typography.heading, margin: 0, color: colors.text.primary, textAlign: 'center' }}>{place.name}</h2>
@@ -9142,10 +9033,10 @@ function PlaceDetailSheet ({ place, circleName, writable, muted, busy = false, e
           </>
         ) : (
           <p style={{ ...typography.caption, color: colors.text.secondary, textAlign: 'center', margin: 0 }}>
-            Read-only until the owner adds you as a writer.
+            You can't change places yet. This unlocks by itself when another member's phone is online.
           </p>
         )}
-        {error && <p style={{ ...typography.caption, color: colors.error, margin: 0 }}>{error}</p>}
+        <ErrorPopup text={error} onClose={onErrorClose} />
       </div>
     </BottomSheet>
   )
@@ -9154,7 +9045,7 @@ function PlaceDetailSheet ({ place, circleName, writable, muted, busy = false, e
 // Slide-up modal sheet, ported from pearcal-native/src/ui/App.jsx:5777.
 // Tap-to-dismiss on the scrim; drag the handle down >60px to close.
 // onClose runs after the slide-out finishes so the parent can unmount.
-function BottomSheet ({ onClose, children, zIndex = 200 }) {
+function BottomSheet ({ label, onClose, children, zIndex = 200 }) {
   const [visible, setVisible] = useState(false)
   const [closing, setClosing] = useState(false)
   const touchStartY = useRef(null)
@@ -9184,8 +9075,14 @@ function BottomSheet ({ onClose, children, zIndex = 200 }) {
     return true
   }, [closing, close]))
 
-  const onHandleTouchStart = (e) => { touchStartY.current = e.touches[0].clientY }
+  const box = useRef(null)
+  useWindowKeys(box, close)
+  const shown = useShown()
+
+  // Two fingers, or one that moves the zoomed page, do not close it.
+  const onHandleTouchStart = (e) => { touchStartY.current = window.visualViewport?.scale > 1.01 ? null : e.touches[0].clientY }
   const onHandleTouchMove = (e) => {
+    if (e.touches.length > 1) touchStartY.current = null
     if (touchStartY.current === null) return
     const dy = e.touches[0].clientY - touchStartY.current
     // Medium impact haptic on swipe-down dismissal so the gesture has a
@@ -9209,7 +9106,7 @@ function BottomSheet ({ onClose, children, zIndex = 200 }) {
   return createPortal(
     <div
       style={{
-        position: 'fixed', inset: 0, zIndex,
+        position: 'fixed', left: 0, right: 0, top: shown ? shown.top : 0, height: shown ? shown.height : '100%', zIndex,
         display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
         background: visible && !closing ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0)',
         transition: `background ${DURATION}ms ease`,
@@ -9217,13 +9114,15 @@ function BottomSheet ({ onClose, children, zIndex = 200 }) {
       onClick={close}
     >
       <div
+        ref={box} data-popup tabIndex={-1} role='dialog' aria-modal='true' aria-label={label}
         onClick={(e) => e.stopPropagation()}
         style={{
+          outline: 'none',
           width: '100%', maxWidth: 600,
           background: colors.surface.card,
           color: colors.text.primary,
           borderRadius: '20px 20px 0 0',
-          maxHeight: '85dvh', overflowY: 'auto', overflowX: 'hidden',
+          maxHeight: shown ? '100%' : '85dvh', overflowY: 'auto', overflowX: 'hidden',
           padding: `0 16px calc(max(env(safe-area-inset-bottom, 0px), var(--android-nav-inset, 0px)) + 24px)`,
           transform: `translateY(${translateY})`,
           transition: `transform ${DURATION}ms cubic-bezier(0.32,0.72,0,1)`,
@@ -9246,20 +9145,17 @@ function BottomSheet ({ onClose, children, zIndex = 200 }) {
   )
 }
 
-// Generic confirmation sheet for destructive actions (delete circle,
-// leave circle, delete place, etc). Built on the BottomSheet primitive
-// so the dim layer + slide animation + swipe-down dismissal come for
-// free, and so confirms stack naturally above any underlying sheet
-// (zIndex 250 sits above the default BottomSheet zIndex 200).
+// The question before something that cannot be taken back (delete circle,
+// leave circle, delete place, etc).
 //
 // Props:
-//   title          — short prompt shown as the sheet's heading
+//   title          - short prompt shown as the heading
 //   message        — body copy (string or JSX) explaining what'll happen
 //   confirmLabel   — verb on the destructive button (e.g. "Delete")
 //   destructive    — when true, confirm button uses the error color
 //   busy           — disables both buttons + swaps confirm label to "..."
 //   onConfirm      — called when the destructive button is tapped
-//   onClose        — called for cancel / scrim tap / swipe-down
+//   onClose        - called for cancel / Back / Esc
 const joinNames = (names) => (names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1])
 
 // The question before a circle gets new keys. `remove` is the member or watching
@@ -9292,7 +9188,7 @@ function ChangeKeysSheet ({ circleId, circleName, remove = null, onDone, onClose
             {joinNames(old)} {old.length === 1 ? 'has' : 'have'} an older PearCircle. Until {they} {old.length === 1 ? 'updates' : 'update'}, {they} {old.length === 1 ? 'does' : 'do'} not see your new positions. You still see {old.length === 1 ? old[0] + "'s" : 'theirs'}{remove ? `, and ${remove.name} may see them too` : ''}.
           </span>
         )}
-        {error && <span style={{ ...extra, color: colors.error }}>{error}</span>}
+        <ErrorPopup text={error} onClose={() => { setError(null); if (!people) onClose() }} />
       </>}
       confirmLabel={remove ? 'Remove' : 'Change keys'}
       destructive={!!remove}
@@ -9313,59 +9209,22 @@ function ChangeKeysSheet ({ circleId, circleName, remove = null, onDone, onClose
 }
 
 function ConfirmSheet ({ title, message, confirmLabel = 'Confirm', destructive = true, busy = false, onConfirm, onClose }) {
-  // destructive → red error; non-destructive (affirmative actions like
-  // "Share") → brand green to match the rest of the primary CTAs.
-  const accentColor = destructive ? colors.error : colors.primary
   return (
-    <BottomSheet onClose={onClose} zIndex={250}>
-      <h2 style={{
-        margin: `${spacing.sm}px 0 ${spacing.xs}px`,
-        fontSize: 18, fontWeight: 400, color: colors.text.primary,
-        textAlign: 'center',
-      }}>
-        {title}
-      </h2>
-      <div style={{ ...typography.body, color: colors.text.secondary, marginBottom: spacing.lg }}>
-        {message}
-      </div>
-      <div style={{ display: 'flex', gap: spacing.sm }}>
-        <button
-          onClick={onClose}
-          disabled={busy}
-          style={{
-            flex: 1, padding: '12px 16px', borderRadius: radius.md,
-            background: 'transparent', color: colors.text.secondary,
-            border: `1px solid ${colors.border}`,
-            cursor: busy ? 'default' : 'pointer',
-            fontFamily: typography.fontFamily, fontSize: 14, fontWeight: 400,
-            opacity: busy ? 0.5 : 1,
-          }}>
-          Cancel
-        </button>
-        <button
-          data-haptic={destructive ? 'warn' : 'light'}
-          onClick={() => {
-            // Warn-level notification haptic on destructive commits
-            // (delete-circle, leave-circle, place-delete) -- the
-            // data-haptic attribute opts this button out of the global
-            // light-tick so the user feels one warn buzz, not light+warn.
-            if (destructive) haptic('warn')
-            onConfirm?.()
-          }}
-          disabled={busy}
-          style={{
-            flex: 1, padding: '12px 16px', borderRadius: radius.md,
-            background: accentColor,
-            color: colors.text.onPrimary,
-            border: `1px solid ${accentColor}`,
-            cursor: busy ? 'default' : 'pointer',
-            fontFamily: typography.fontFamily, fontSize: 14, fontWeight: 500,
-            opacity: busy ? 0.7 : 1,
-          }}>
-          {busy ? '...' : confirmLabel}
-        </button>
-      </div>
-    </BottomSheet>
+    <Popup
+      title={title}
+      text={message}
+      confirmLabel={confirmLabel}
+      danger={destructive}
+      busy={busy}
+      onConfirm={() => {
+        // Warn-level notification haptic on destructive commits
+        // (delete-circle, leave-circle, place-delete). Popup's button opts
+        // out of the global light-tick so the user feels one buzz.
+        if (destructive) haptic('warn')
+        onConfirm?.()
+      }}
+      onClose={onClose}
+    />
   )
 }
 
@@ -9389,7 +9248,7 @@ function MemberRow ({ member, seen, isPaused, transition, transitionPlaceName, t
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
-              <div style={{ ...s.memberName, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</div>
+              <div style={{ ...s.memberName, minWidth: 0, overflowWrap: 'anywhere' }}>{displayName}</div>
               {role && <span style={{ ...typography.caption, color: colors.text.secondary, flexShrink: 0 }}>{role}</span>}
               {notHere && <span style={{ ...typography.caption, color: colors.warn, flexShrink: 0 }}>Not here yet</span>}
               {!isSelf && <ConnectionDot connected={connected} />}
@@ -9495,7 +9354,8 @@ function BatteryBadge ({ level, charging = false }) {
 }
 
 function Avatar ({ base64, label, size = 28 }) {
-  const px = size + 'px'
+  // A small one grows with the text, or its letters would not fit (--text-scale: app/index.tsx).
+  const px = size < 40 ? `calc(${size}px * var(--text-scale, 1))` : size + 'px'
   const src = avatarSrc(base64)
   if (src) {
     return (
@@ -9631,6 +9491,9 @@ function byName (a, b) {
   return 0
 }
 
+// The bottom row of buttons stays above the phone's own bar and the map's credit line.
+const BAR_BOTTOM = 'max(max(env(safe-area-inset-bottom, 0px), var(--android-nav-inset, 0px)) + 16px, 10px + 18px * var(--text-scale, 1))'
+
 const s = {
   screen: { paddingLeft: spacing.base, paddingRight: spacing.base, paddingTop: `calc(env(safe-area-inset-top, 24px) + ${spacing.base}px)`, paddingBottom: spacing.xxxl + spacing.base, color: colors.text.primary, background: colors.surface.base, minHeight: '100vh', fontFamily: typography.fontFamily, boxSizing: 'border-box' },
   header: { display: 'flex', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.md },
@@ -9656,10 +9519,9 @@ const s = {
   circleMeta: { fontSize: typography.micro.fontSize, color: colors.text.muted, marginTop: 2, fontFamily: typography.monoFamily },
   label: { fontSize: typography.caption.fontSize, color: colors.text.secondary, display: 'block', marginBottom: 6, marginTop: spacing.sm },
   input: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.text.primary, border: `1px solid ${colors.edge}`, borderRadius: radius.md, fontSize: typography.subheading.fontSize, marginBottom: spacing.base, boxSizing: 'border-box' },
-  textarea: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.text.primary, border: `1px solid ${colors.edge}`, borderRadius: radius.md, fontSize: typography.body.fontSize, fontFamily: typography.monoFamily, resize: 'vertical', marginBottom: spacing.base, boxSizing: 'border-box' },
-  inviteBox: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.accent, border: `1px solid ${colors.edge}`, borderRadius: radius.md, fontSize: typography.micro.fontSize, fontFamily: typography.monoFamily, resize: 'vertical', marginBottom: spacing.md, minHeight: 80, boxSizing: 'border-box' },
+  textarea: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.text.primary, border: `1px solid ${colors.edge}`, borderRadius: radius.md, fontSize: 16, fontFamily: typography.monoFamily, resize: 'vertical', marginBottom: spacing.base, boxSizing: 'border-box' },
+  inviteBox: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.accent, border: `1px solid ${colors.edge}`, borderRadius: radius.md, fontSize: 16, fontFamily: typography.monoFamily, resize: 'vertical', marginBottom: spacing.md, minHeight: 80, boxSizing: 'border-box' },
   muted: { color: colors.text.muted, fontSize: typography.body.fontSize },
-  error: { color: colors.error, marginTop: spacing.sm, fontSize: typography.body.fontSize },
   warn: { color: colors.warn, margin: `0 0 ${spacing.sm}px 0`, fontSize: typography.caption.fontSize, lineHeight: 1.4 },
   hint: { color: colors.text.secondary, margin: `0 0 ${spacing.sm}px 0`, fontSize: typography.caption.fontSize, lineHeight: 1.4 },
   section: { background: colors.surface.card, padding: spacing.md, borderRadius: radius.lg, marginBottom: spacing.md },
@@ -9670,7 +9532,7 @@ const s = {
   memberName: { fontSize: 15, fontWeight: 400 },
   placeRowHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   placeRowName: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, fontSize: 15, fontWeight: 400 },
-  placeRowLabel: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  placeRowLabel: { overflowWrap: 'anywhere' },
   coordsMissing: { fontSize: typography.caption.fontSize, color: colors.warn, padding: `${spacing.sm}px ${spacing.md}px`, background: colors.surface.elevated, border: `1px solid ${colors.warn}`, borderRadius: radius.md, marginBottom: spacing.md, lineHeight: 1.4 },
   avatarRow: { display: 'flex', alignItems: 'center', gap: spacing.base, marginBottom: spacing.base },
   // Avatar placeholder bg + initial color stay literal: this is a stable
@@ -9687,7 +9549,8 @@ const s = {
   // Attribution stays white-on-translucent-black: it overlays map tiles
   // (any theme) and the dark scrim makes it readable against any tile.
   mapAttribution: { position: 'absolute', bottom: 4, right: 6, fontSize: 12, color: '#fff', background: 'rgba(0,0,0,0.5)', padding: '2px 6px', borderRadius: radius.sm, pointerEvents: 'none' },
-  mapFirstRoot: { position: 'fixed', inset: 0, color: colors.text.primary, background: colors.surface.base, overflow: 'hidden' },
+  // Two fingers zoom the map here, not the page.
+  mapFirstRoot: { position: 'fixed', inset: 0, touchAction: 'pan-x pan-y', color: colors.text.primary, background: colors.surface.base, overflow: 'hidden' },
   // zIndex 0 forces a stacking context so MapLibre's per-marker z-index
   // (applyStackMeta sets up to 30 for expanded / 25 for front avatars) stays
   // confined under the floating chrome (pill z20, focus bar z6, gear z5)
@@ -9717,11 +9580,11 @@ const s = {
   // turns pointer events back on.
   bottomBar: {
     position: 'absolute', left: 0, right: 0,
-    bottom: 'calc(max(env(safe-area-inset-bottom, 0px), var(--android-nav-inset, 0px)) + 16px)',
+    bottom: BAR_BOTTOM,
     // 12px padding + 6px gaps rather than 16/8: on a 360px-wide screen the two
     // 44px icons leave the pills 106px of content box at the roomier values,
     // and "Members (9)" already overflows that by a pixel.
-    display: 'flex', alignItems: 'center', gap: 6,
+    display: 'flex', alignItems: 'flex-end', gap: 6,
     padding: '0 12px', boxSizing: 'border-box',
     zIndex: 5,
     pointerEvents: 'none',
@@ -9758,7 +9621,7 @@ const s = {
     boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
     fontSize: 14, fontWeight: 300,
     cursor: 'pointer',
-    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+    lineHeight: 1.2,
     fontFamily: typography.fontFamily,
   },
   dropdownBtn: {
@@ -9767,10 +9630,10 @@ const s = {
     border: 'none', borderRadius: 8, fontSize: 16, fontWeight: 400,
     cursor: 'pointer', textAlign: 'left',
   },
-  dropdownLabel: { flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  dropdownLabel: { flex: 1, overflowWrap: 'anywhere' },
   dropdownChevron: { fontSize: 12, color: colors.text.muted },
   focusTextCol: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center' },
-  focusName: { fontSize: 15, fontWeight: 400, color: colors.text.primary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  focusName: { fontSize: 15, fontWeight: 400, color: colors.text.primary, overflowWrap: 'anywhere' },
   focusSub: { fontSize: 12, color: colors.accent, fontFamily: 'monospace' },
   avatarBtn: {
     display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -9807,7 +9670,7 @@ const s = {
     // bottom inset). Inset the sides past the FAB columns so they remain
     // tappable even though the hint shares the same z.
     position: 'absolute', left: 72, right: 72,
-    bottom: 'calc(max(env(safe-area-inset-bottom, 0px), var(--android-nav-inset, 0px)) + 76px)',
+    bottom: `calc(${BAR_BOTTOM} + 60px * var(--text-scale, 1))`,
     padding: 14, background: 'rgba(26,26,26,0.92)',
     borderRadius: 10, color: '#ccc', fontSize: 14, lineHeight: 1.4,
     textAlign: 'center',

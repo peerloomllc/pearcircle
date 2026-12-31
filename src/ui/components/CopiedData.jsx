@@ -3,6 +3,7 @@
 // damage it for everyone.
 import { useEffect, useState } from 'react'
 import { colors, typography, spacing, radius } from '../theme.js'
+import { ErrorPopup } from './Popup.jsx'
 import { RestoreBackupFlow } from './BackupSection.jsx'
 
 const startOver = async (reload) => {
@@ -55,7 +56,7 @@ export function CopiedDataPage () {
             <button style={{ ...button('transparent', colors.text.primary), border: `1px solid ${colors.border}`, marginTop: spacing.sm }} disabled={busy} onClick={() => setRestoring(true)}>Restore from a backup</button>
           </>
           )}
-      {error && <p style={{ ...typography.caption, color: colors.error }}>{error}</p>}
+      <ErrorPopup text={error} onClose={() => setError(null)} />
     </div>
   )
 }
