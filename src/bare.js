@@ -2577,6 +2577,25 @@ const handlers = {
     return { sharing, anyEnabled: anyCircleEnabled() }
   },
 
+  // Who gets this phone's position: the other people and the watching computers
+  // of every circle it shares with, for the shell's reminders (src/lib/whoSees.js).
+  'sharing:audience': async () => {
+    if (!_initialized) throw new Error('worklet not initialized')
+    const us = b4a.toString(_identity.publicKey, 'hex')
+    const circles = []
+    const people = new Set()
+    const computers = new Set()
+    for (const [circleId, base] of _circleBases) {
+      if (!getCircleSharing(circleId).enabled) continue
+      const { circle, members, watchers } = await readCircleView(circleId, base)
+      const others = members.map((m) => m.value?.pubkey).filter((p) => p && p !== us)
+      for (const p of others) people.add(p)
+      for (const w of watchers) computers.add(w.pubkey)
+      circles.push({ name: circle?.name || 'a circle', people: others.length, computers: watchers.length })
+    }
+    return { circles, people: people.size, computers: computers.size }
+  },
+
   // Phase-2 cutover controls (proposal 2026-06-04 slice 3). `get` reports the
   // keep-writing kill-switch and which circles have stopped the Autobase
   // lastSeen write. `set` flips the kill-switch (true = force the durable write
