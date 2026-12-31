@@ -22,6 +22,7 @@ import { Tour } from './components/Tour.jsx'
 import { scanQr as scanQrInPage } from './scanQr.js'
 import { RepairBanner, RepairingBanner, RepairConfirmModal, REPAIR_ESCALATE_MS } from './components/RepairBanners.jsx'
 import { Popup, ErrorPopup, useWindowKeys, useShown } from './components/Popup.jsx'
+import { LocationCard } from './components/LocationCard.jsx'
 import { _backStack, pushBackHandler, useBackHandler } from './lib/back.js'
 import { zoomBackOnMap } from './lib/zoom.js'
 import appConfig from '../../app.json'
@@ -437,7 +438,8 @@ export function App () {
   // primingVisible drives the one-time priming modal that runs before
   // the iOS system dialog; setPrimingVisible(true) on permission:prime,
   // setPrimingVisible(false) once the user taps Continue (after shell
-  // confirms the IPC handoff). bannerDismissed is per-session so the
+  // confirms the IPC handoff). Android shows LocationCard instead, also from
+  // the banner ('always': before the step to "Allow all the time"). bannerDismissed is per-session so the
   // banner doesn't keep nagging within a single launch.
   const [permissionStatus, setPermissionStatus] = useState('always')
   const [primingVisible, setPrimingVisible] = useState(false)
@@ -843,6 +845,7 @@ export function App () {
         permissionStatus={permissionStatus}
         bannerDismissed={bannerDismissed}
         onPermissionBannerDismiss={() => setBannerDismissed(true)}
+        onLocationCard={setPrimingVisible}
         battery={battery}
         batteryBannerDismissed={batteryBannerDismissed}
         onBatteryBannerDismiss={() => setBatteryBannerDismissed(true)}
@@ -940,7 +943,21 @@ export function App () {
           onLater={dismissMigration}
         />
       )}
-      {primingVisible && (
+      {/* After the welcome screens. */}
+      {primingVisible && !IS_IOS && onboardingComplete && (
+        <LocationCard
+          always={primingVisible === 'always'}
+          onContinue={() => {
+            setPrimingVisible(false)
+            pear.call(primingVisible === 'always' ? 'shell:openSettings' : 'shell:permission:proceed').catch(() => {})
+          }}
+          onNotNow={() => {
+            setPrimingVisible(false)
+            pear.call('shell:permission:later').catch(() => {})
+          }}
+        />
+      )}
+      {primingVisible && IS_IOS && (
         <PermissionPrimingModal
           onContinue={async () => {
             // Fire-and-forget; we close the modal optimistically. The
@@ -1178,9 +1195,8 @@ function DonationReminderModal ({ onDismiss, onDonate }) {
 // One-shot priming modal that runs before the iOS Always-location
 // system dialog (Apple lets us trigger that dialog ONCE per install,
 // so we set expectations carefully first). Plain card centered over a
-// dim scrim, single Continue button. Skipped on Android (no equivalent
-// permission tier) and on iOS for users whose status is already
-// determined.
+// dim scrim, single Continue button. Android has LocationCard. Skipped on
+// iOS for users whose status is already determined.
 function PermissionPrimingModal ({ onContinue }) {
   const box = useRef(null)
   useWindowKeys(box, () => {})
@@ -1234,10 +1250,12 @@ function PermissionPrimingModal ({ onContinue }) {
 // because some users genuinely don't want Always — we explain it once
 // and trust them.
 function PermissionBanner ({ status, onOpenSettings, onDismiss }) {
-  const headline = status === 'denied' || status === 'restricted'
+  const headline = status === 'denied' || status === 'restricted' || status === 'askable'
     ? 'Location turned off'
     : 'Sharing pauses when the app is closed'
-  const body = status === 'denied' || status === 'restricted'
+  const body = status === 'askable'
+    ? "PearCircle can't share your location until you allow it."
+    : status === 'denied' || status === 'restricted'
     ? "PearCircle can't share your location. Turn it on in Settings to keep your circles in sync."
     : "You've allowed location only while using the app. Set it to Always so sharing keeps running in the background."
   return (
@@ -1276,7 +1294,7 @@ function PermissionBanner ({ status, onOpenSettings, onDismiss }) {
             cursor: 'pointer',
           }}
         >
-          Open Settings
+          {status === 'askable' ? 'Turn on' : 'Open Settings'}
         </button>
       </div>
     </div>
@@ -2141,7 +2159,7 @@ function mergeCircleSnapshots (circles) {
   return { members: Array.from(memberMap.values()), lastSeen, presence, places, transitions }
 }
 
-function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUrl, showStyleButtonForTour = false, setView, setSheet, initialSelectedCircleId = null, initialFocus = null, permissionStatus = 'always', bannerDismissed = false, onPermissionBannerDismiss = () => {}, battery = { supported: null, exempt: false }, batteryBannerDismissed = false, onBatteryBannerDismiss = () => {}, onOpenBatteryAdvanced = () => {}, networkLocationOff = false, networkBannerDismissed = false, onNetworkBannerDismiss = () => {}, tourActive = false, onTopDark = () => {}, pageOpen = false }) {
+function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUrl, showStyleButtonForTour = false, setView, setSheet, initialSelectedCircleId = null, initialFocus = null, permissionStatus = 'always', bannerDismissed = false, onPermissionBannerDismiss = () => {}, onLocationCard = () => {}, battery = { supported: null, exempt: false }, batteryBannerDismissed = false, onBatteryBannerDismiss = () => {}, onOpenBatteryAdvanced = () => {}, networkLocationOff = false, networkBannerDismissed = false, onNetworkBannerDismiss = () => {}, tourActive = false, onTopDark = () => {}, pageOpen = false }) {
   const [circles, setCircles] = useState([])
   // Backup reminder (proposal 2026-10-06-owner-continuity): no backup, or
   // none in 14 days. Dismissing snoozes it for 14 days on this phone.
@@ -2877,7 +2895,11 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
       {topBanner === 'permission' && (
         <PermissionBanner
           status={permissionStatus}
-          onOpenSettings={() => { pear.call('shell:openSettings').catch(() => {}) }}
+          onOpenSettings={() => {
+            if (permissionStatus === 'askable') onLocationCard(true)
+            else if (permissionStatus === 'whenInUse' && !IS_IOS) onLocationCard('always')
+            else pear.call('shell:openSettings').catch(() => {})
+          }}
           onDismiss={onPermissionBannerDismiss}
         />
       )}
