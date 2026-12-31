@@ -16,6 +16,7 @@ import * as SecureStore from 'expo-secure-store'
 import { makeStartLock, autostartGateValue } from '@/src/lib/backendBootstrap'
 import { workletSleep } from '@/src/lib/workletSleep'
 import { pagePolicy, isOwnMap } from '@/src/lib/pagePolicy'
+import { whoSees } from '@/src/lib/whoSees'
 import { uuid } from 'expo-modules-core'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -96,6 +97,9 @@ const SYNC_REMINDER_KEY = 'pc:syncReminder:enabled'
 const SYNC_REMINDER_TIME_KEY = 'pc:syncReminder:time'  // 'HH:MM' local; user-set, default 08:00
 const SYNC_REMINDER_DEFAULT_TIME = '08:00'             // 8am: a morning nudge before the day gets going
 const SYNC_REMINDER_ID = 'sync-reminder'               // stable id so a settings change is cancel+reschedule
+// iPhone: with the daily reminder off, one notice a week still says who can see
+// this phone. Android's permanent notification says that it is sharing.
+const WHO_SEES_ID = 'who-sees'
 // Shared copy for both the scheduled reminder and the test fire. Time-neutral
 // since the user picks the time.
 const SYNC_REMINDER_CONTENT = {
@@ -266,16 +270,26 @@ async function getSyncReminderTime(): Promise<{ hour: number, minute: number }> 
 // whenever the user changes the time/toggle. The OS keeps firing it daily on
 // its own -- no per-foreground re-arm. Best-effort: notification permission may
 // be denied (no-op then).
-async function refreshSyncReminder(): Promise<void> {
-  try {
-    await Notifications.cancelScheduledNotificationAsync(SYNC_REMINDER_ID)
-  } catch {}
-  if (!(await isSyncReminderEnabled())) return
+// The text is fixed when it is scheduled, so this also runs when a circle, its
+// people or a pause changes and when the app is left. One run at a time.
+let _reminderRun: Promise<void> = Promise.resolve()
+function refreshSyncReminder(): Promise<void> {
+  _reminderRun = _reminderRun.then(scheduleReminders).catch((e: any) => {
+    console.warn('sync reminder schedule failed', e?.message ?? String(e))
+  })
+  return _reminderRun
+}
+
+async function scheduleReminders(): Promise<void> {
+  const enabled = await isSyncReminderEnabled()
   const { hour, minute } = await getSyncReminderTime()
-  try {
+  if (!enabled) await Notifications.cancelScheduledNotificationAsync(SYNC_REMINDER_ID).catch(() => {})
+  const who = await whoSeesUs()
+  if (enabled || !who) await Notifications.cancelScheduledNotificationAsync(WHO_SEES_ID).catch(() => {})
+  if (enabled) {
     await Notifications.scheduleNotificationAsync({
       identifier: SYNC_REMINDER_ID,
-      content: SYNC_REMINDER_CONTENT,
+      content: who ? { title: SYNC_REMINDER_CONTENT.title, body: `You are sharing your location with ${who}. Open PearCircle for a moment to catch up on everyone.` } : SYNC_REMINDER_CONTENT,
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DAILY,
         hour,
@@ -283,9 +297,22 @@ async function refreshSyncReminder(): Promise<void> {
         channelId: 'reminders',
       },
     })
-  } catch (e: any) {
-    console.warn('sync reminder schedule failed', e?.message ?? String(e))
+  } else if (who && Platform.OS === 'ios') {
+    await Notifications.scheduleNotificationAsync({
+      identifier: WHO_SEES_ID,
+      content: { title: 'You are sharing your location', body: `${who} can see where you are. Open PearCircle to pause or stop it.` },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.WEEKLY, weekday: 1, hour, minute }, // Sunday
+    })
   }
+}
+
+// null when nobody can: no location permission, all circles paused or empty.
+async function whoSeesUs(): Promise<string | null> {
+  const status = await PearCircleLocation?.getAuthorizationStatus?.()
+  if (status !== 'always' && status !== 'whenInUse') return null
+  const audience = await call('sharing:audience')
+  if (!audience?.circles) throw new Error(audience?.error ?? 'no answer') // keeps what is scheduled
+  return whoSees(audience)
 }
 
 // Multi-circle dedup: when a Place exists in two circles a member is
@@ -969,6 +996,7 @@ function registerNativeActionHandlers() {
     sendToWorklet({ method: 'app:state', args: { state: AppState.currentState } })
   })
   onEvent('ready', onBackendReady)
+  onEvent('ready', () => { _notifSetupReady.then(refreshSyncReminder) })
 
   // FGS lifecycle + autostart gate. When every circle is muted, stop the
   // native foreground location service so the persistent notification
@@ -1007,6 +1035,7 @@ function registerNativeActionHandlers() {
   onEvent('member:left', (data) => { fireMembershipNotification(data, 'memberLeft') })
   onEvent('batteryAlert:low', (data) => { fireBatteryAlertNotification(data) })
   onEvent('circle:moved', moveMutes)
+  for (const event of ['sharing:changed', 'member:joined', 'member:left', 'watcher:added']) onEvent(event, () => { refreshSyncReminder() })
   // Keep the local trip-notification-enabled cache fresh so headless trip
   // notifications respect the toggle. The UI forwarding is separate in Index.
   onEvent('tripNotifications:changed', (data) => {
@@ -1053,9 +1082,6 @@ export const ensureBackendStarted = makeStartLock(async () => {
   // Notification channels + permission. Stash the promise so onBackendReady
   // can await it before Android startUpdates. Non-fatal.
   _notifSetupReady = ensureNotifications()
-    // Arm the daily sync reminder once channels + permission exist. The
-    // AppState 'active' handler re-arms it on every foreground thereafter.
-    .then(() => { refreshSyncReminder().catch(() => {}) })
     .catch((e) => {
       console.warn('notif setup failed', e?.message ?? String(e))
     })
@@ -1135,7 +1161,7 @@ export default function Index() {
   const [webViewKey, setWebViewKey] = useState(0)
   const webViewLoaded = useRef(false)
   const pendingDeeplink = useRef<string | null>(null)
-  const pendingNotificationFocus = useRef<{ circleId: string; pubkey: string } | null>(null)
+  const pendingNotificationFocus = useRef<{ circleId: string; pubkey: string; settings?: string } | null>(null)
   // Status bar icon tint. 'light-content' (white icons) is the default
   // because most of the app is dark-themed. The home view with the
   // light map tiles flips it to 'dark-content' via shell:statusBar:set
@@ -1180,6 +1206,7 @@ export default function Index() {
     const sub = AppState.addEventListener('change', (s) => {
       checkWorkletSleep() // bare-kit has just asked it to sleep
       if (s === 'active') runAutoBackup().catch(() => {})
+      if (s === 'background' && _workletReady) refreshSyncReminder()
       // WebView-freeze recovery (Android/GrapheneOS): stamp when we background,
       // and on resume-after-a-while terminate this app's WebView render process
       // so it reloads a fresh renderer bound to the new surface instead of
@@ -1191,10 +1218,14 @@ export default function Index() {
           const bgMs = _backgroundedAt ? Date.now() - _backgroundedAt : 0
           _backgroundedAt = 0
           if (bgMs >= WEBVIEW_RECOVERY_MIN_BG_MS && WebViewRecovery?.terminateRenderer) {
-            WebViewRecovery.terminateRenderer().catch(() => {})
+            // Taps on a notice or a link wait for the new page.
+            webViewLoaded.current = false
+            const kept = (n?: number) => { if (!n) { webViewLoaded.current = true; deliverPending() } }
+            WebViewRecovery.terminateRenderer().then(kept, () => kept())
           }
         }
       }
+      if (s === 'active') deliverPending()
       sendToWorklet({ method: 'app:state', args: { state: s } })
       // Also forward to the WebView so the UI can refresh things
       // that change outside the app (e.g. the battery-optimization
@@ -1351,6 +1382,7 @@ export default function Index() {
     //   - memberJoined: { kind: 'memberJoined', circleId, pubkey } from a circle join
     //   - memberLeft:   { kind: 'memberLeft', circleId, pubkey } from a circle leave/remove
     //   - batteryLow:   { kind: 'batteryLow', circleId, pubkey } from a member's low battery
+    //   - watcherAdded: { kind: 'watcherAdded', circleId, pubkey } from a desktop that watches now
     // All resolve to the same WebView event so the UI can switch circle
     // filter and focus the member uniformly.
     const routeNotificationData = (data: any) => {
@@ -1362,6 +1394,9 @@ export default function Index() {
       } else if ((data.kind === 'memberJoined' || data.kind === 'memberLeft' || data.kind === 'batteryLow') &&
                  typeof data.circleId === 'string' && typeof data.pubkey === 'string') {
         deliverNotificationFocus({ circleId: data.circleId, pubkey: data.pubkey })
+      } else if (data.kind === 'watcherAdded' && typeof data.circleId === 'string' && typeof data.pubkey === 'string') {
+        // Settings, Circles, where it can be removed.
+        deliverNotificationFocus({ circleId: data.circleId, pubkey: data.pubkey, settings: 'circles' })
       }
     }
     Notifications.getLastNotificationResponseAsync().then((resp) => {
@@ -1394,26 +1429,10 @@ export default function Index() {
     }
   }, [])
 
-  const deliverDeeplink = (url: string) => {
-    if (webViewLoaded.current) {
-      emitEvent('deeplink:invite', { url })
-    } else {
-      pendingDeeplink.current = url
-    }
-  }
-
-  const deliverNotificationFocus = (payload: { circleId: string; pubkey: string }) => {
-    if (webViewLoaded.current) {
-      emitEvent('notification:focus', payload)
-    } else {
-      pendingNotificationFocus.current = payload
-    }
-  }
-
-  const onLoad = () => {
-    shellMark('webview:loaded')
-    webViewLoaded.current = true
-    injectNavInset(insets.bottom)
+  // A tap can arrive before the app is in front again, and the page may be
+  // replaced then (WebViewRecovery).
+  const deliverPending = () => {
+    if (!webViewLoaded.current) return
     if (pendingDeeplink.current) {
       emitEvent('deeplink:invite', { url: pendingDeeplink.current })
       pendingDeeplink.current = null
@@ -1422,6 +1441,23 @@ export default function Index() {
       emitEvent('notification:focus', pendingNotificationFocus.current)
       pendingNotificationFocus.current = null
     }
+  }
+
+  const deliverDeeplink = (url: string) => {
+    pendingDeeplink.current = url
+    if (AppState.currentState === 'active') deliverPending()
+  }
+
+  const deliverNotificationFocus = (payload: { circleId: string; pubkey: string; settings?: string }) => {
+    pendingNotificationFocus.current = payload
+    if (AppState.currentState === 'active') deliverPending()
+  }
+
+  const onLoad = () => {
+    shellMark('webview:loaded')
+    webViewLoaded.current = true
+    injectNavInset(insets.bottom)
+    deliverPending()
   }
 
   const onMessage = async (e: any) => {

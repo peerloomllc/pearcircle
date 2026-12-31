@@ -689,8 +689,9 @@ export function App () {
     // (Profile, Join, etc.) gets superseded by home with focus state.
     // seq forces a new prop reference even on repeat-taps of the same
     // member so HomeMapView's effect re-fires.
-    pear.on('notification:focus', ({ circleId, pubkey }) => {
+    pear.on('notification:focus', ({ circleId, pubkey, settings }) => {
       if (typeof circleId !== 'string' || typeof pubkey !== 'string') return
+      if (settings) { setSheet({ name: 'settings', expand: settings }); return }
       setView({ name: 'home', selectCircle: circleId, focus: { circleId, pubkey, seq: Date.now() } })
     })
     // Owner deleted a peer's circle. Worklet has already filtered its
@@ -7081,6 +7082,11 @@ function SyncReminderSection () {
         <span style={{ ...typography.caption, color: colors.text.primary, flex: 1 }}>Daily reminder</span>
         <ToggleSwitch on={enabled} onChange={toggle} />
       </div>
+      {IS_IOS && !enabled && (
+        <p style={{ ...typography.caption, color: colors.text.secondary, margin: `${spacing.sm}px 0 0` }}>
+          With this off, you still get one notice a week that says who can see your location.
+        </p>
+      )}
       {enabled && (
         <div style={{ marginTop: spacing.lg }}>
           <p style={{ ...typography.caption, color: colors.text.secondary, marginTop: 0, marginBottom: spacing.sm, fontWeight: 400 }}>Reminder time</p>
