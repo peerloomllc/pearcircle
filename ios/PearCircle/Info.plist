@@ -61,16 +61,12 @@
     </array>
     <key>NSCameraUsageDescription</key>
     <string>Used to scan circle invite QR codes and set your profile photo</string>
-    <key>NSFaceIDUsageDescription</key>
-    <string>Allow $(PRODUCT_NAME) to access your Face ID biometric data.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>PearCircle connects directly to nearby devices on your Wi-Fi to sync circle data peer-to-peer.</string>
     <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
     <string>PearCircle shares your location with your circle and notifies them when you arrive at or leave the Places you have set, even when the app is closed.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>PearCircle shows your location to other members of your circle while the app is open.</string>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Required by AVCaptureSession for QR scanning</string>
     <key>NSMotionUsageDescription</key>
     <string>PearCircle notices when you start moving so it can keep your circle's map fresh without keeping GPS on while you are still.</string>
     <key>NSPhotoLibraryUsageDescription</key>

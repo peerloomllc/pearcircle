@@ -17,7 +17,7 @@ Part of the [PeerLoom](https://peerloomllc.com) suite of account-free, peer-to-p
 - **Places and geofences** - long-press the map to drop a Place; everyone in that circle gets a notification when someone arrives or leaves
 - **Trips** - your motion timeline records each drive or walk over ~1 minute / ~100 m; opt in per-circle to let members see each other's trips on the map
 - **Motion at a glance** - pins surface walking / driving / flying / stationary state from the device's sensors, with battery and last-seen time
-- **Sharing pause** - one tap silences your location for the rest of the day or until you flip it back on; peers see "Sharing paused" instead of stale dots
+- **Sharing pause** - pause your location for 1 to 24 hours or until you turn it back on; the others see "Sharing paused" instead of an old position
 - **Offline map tiles** - tiles you've viewed stay cached so the map keeps working without a network connection; download an area in advance for trips into dead zones
 - **Optional satellite view** - switch the map to satellite pictures from MapTiler using your own free MapTiler key. A button on the map flips between street and satellite once the key is in
 - **No accounts** - your identity is a cryptographic key pair generated on your device; nothing is tied to an email or phone number
@@ -107,7 +107,7 @@ If you previously declined, an in-app banner offers a direct deep-link to your O
 - **Both devices must be online simultaneously** to sync in real time - changes made offline replicate the next time devices can reach each other
 - **Background battery life depends on the OS** - aggressive Doze / app-standby on some Android OEMs (Xiaomi, OnePlus, Huawei) can pause the foreground service after extended idle. PearCircle prompts you to add the app to your battery-optimization whitelist on first run, but per-OEM autostart settings may also need to be enabled manually
 - **Notification freshness is not instant** - a geofence crossing can take around 30 seconds to reach other devices while the crossing device is moving, and longer on iOS where the OS suspends the app. Nothing holds your data waiting to push it out, so this is the trade the design makes. Running a seeder helps availability, and the connection relay helps two devices reach each other at all, but neither removes the lag
-- **No desktop client yet** - PearCircle is mobile-only at launch
+- **Watching only on a computer** - [PearCircle Watcher](https://peerloomllc.com/pearcircle/) for Linux, Windows and macOS shows your circles on a map. It does not share a location
 
 ---
 
