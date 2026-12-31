@@ -69,7 +69,7 @@ class BootReceiver : BroadcastReceiver() {
 
         try {
             // fromBoot = true: no Activity behind this start, so the FGS must
-            // bring the worklet up headlessly (BackendHeadlessTaskService),
+            // bring the worklet up headlessly (BackendHeadlessTask),
             // otherwise location streams into a dead bridge. Proposal 2026-06-09.
             PearCircleLocationService.start(context, fromBoot = true)
             Log.i(TAG, "resumed foreground service after $action")

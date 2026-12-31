@@ -8,7 +8,7 @@
 // so the local Autobase has exactly one writer regardless of which path
 // starts it first. The native PearCircleLocationService FGS is the process
 // anchor that keeps the worklet alive after this task's promise resolves;
-// BackendHeadlessTaskService is the only caller (Android only).
+// PearCircleLocationService starts it directly (Android only).
 import 'expo-router/entry'
 import { AppRegistry } from 'react-native'
 import { ensureBackendStarted } from './app/index'
