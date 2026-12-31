@@ -35,7 +35,7 @@ const RULES_KEY = 'rules'
 // What a phone wrote itself and takes along when it switches later.
 const CARRY = ['place:', 'transition:', 'trip:', 'member:', 'lastSeen:', 'removed:', 'watcherRemoved:', 'hidden:']
 // The rows a copy starts with.
-const COPIED = ['member:', 'watcher:', 'hidden:', 'coowner:', 'seeder:', 'pseeder:', 'place:', 'transition:', 'trip:', 'presence:', 'lastSeen:']
+const COPIED = ['member:', 'watcher:', 'hidden:', 'coowner:', 'pseeder:', 'place:', 'transition:', 'trip:', 'presence:', 'lastSeen:']
 // Rows that carry the signature of the person they are about.
 const PERSONAL = ['lastSeen:', 'presence:', 'transition:', 'trip:']
 
@@ -136,7 +136,6 @@ async function copyRows (view, { keep, remove = null, positions = new Map(), now
   for (const r of await rows(view, 'watcher:')) if (stays(r)) put(r)
   for (const r of await rows(view, 'hidden:')) if (stays(r)) put(r)
   for (const r of await rows(view, 'coowner:')) if (stays(r) && r.value.revoked !== true) put(r)
-  for (const r of await rows(view, 'seeder:')) if (!remove || r.value.writer !== remove) put(r)
   for (const r of await rows(view, 'pseeder:')) if (!remove || r.value.writer !== remove) put(r)
   for (const r of await rows(view, 'place:')) put(r)
   for (const r of await rows(view, 'transition:')) if (keep.has(r.value.pubkey) && !transitionIsExpired(r.value, now)) put(r)

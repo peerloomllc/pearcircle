@@ -27,13 +27,10 @@ const Hyperswarm = require('hyperswarm')
 const Autobase = require('autobase')
 const b4a = require('b4a')
 const { generateKeypair } = require('./identity')
-const { generateCircleId, generateRendezvousKey, generateCircleKey, generateEncryptionKey, generatePlaceId } = require('./circle')
-const { buildInvite, parseInvite, buildSeedInvite, buildSeederPairLink, parseSeederPairLink, inviteCircleIdMismatch } = require('./invite')
-const { detectSeedMode, loadOrCreateSeederIdentity, createSeederHandlers, enrollSeedInvite } = require('./seeder')
-const { isDeviceFileModifiedError, healCorestoreDeviceFiles } = require('./lib/deviceFileHeal.js')
-const { topicForCircleKey, seederPairTopic } = require('./swarm')
+const { generateCircleId, generateCircleKey, generateEncryptionKey, generatePlaceId } = require('./circle')
+const { buildInvite, parseInvite, inviteCircleIdMismatch } = require('./invite')
+const { topicForCircleKey } = require('./swarm')
 const { setupPairChannel, PAIR_PROTOCOL } = require('./pair')
-const { setupSeederPairChannel } = require('./seederPair')
 const { setupLiveChannel, LIVE_PROTOCOL } = require('./liveLocation')
 const { mergeLiveLastSeen } = require('./lib/liveLastSeen')
 const { openSelfCore, openPeerCore, selfCoreBroken, appendFix, readTip, readTipDetailed, readTipUnencrypted } = require('./memberLastKnown')
@@ -42,25 +39,17 @@ const { isWriterKey, recordEncoding } = require('./lib/badEntry')
 const { shownText } = require('./lib/text')
 const { signMember, signedByThem, plain: plainMember, memberToStore, membersView, signPlace, placeToStore } = require('./lib/memberRows')
 const { createInvites, newInvite, readInvite, circleMark, GRACE_MS: INVITE_GRACE_MS } = require('./invites')
-const { listInvites, lookupInvite, newcomerRow, newWatcherRow, memberState } = require('./lib/inviteRows')
+const { listInvites, lookupInvite, newcomerRow, newWatcherRow, memberState, watcherState } = require('./lib/inviteRows')
 const { createMoves } = require('./moves')
 const { createGoodbyes, LEAVING } = require('./goodbyes')
 const { RULES_KEY, NEW_KEYS_CAP, readMoves, pickMove, peopleIn, copiedRowOk } = require('./lib/moveRows')
 const Protomux = require('protomux')
 const { signValue, verifyValue, verifyValueWithSigner } = require('./lib/sign')
-const { shouldAcceptSeederRow, buildSeederRevoke, buildSeederAdmission, buildSeederGone, sanitizeSeederNickname } = require('./lib/seederApply')
+const { shouldAcceptSeederRow } = require('./lib/seederApply')
 const plsClient = require('./peerloom-seeder/client.js')
 const { DROP_GRACE_MS: PLS_DROP_GRACE_MS } = require('./peerloom-seeder/protocol.js')
 const plsRecord = require('./lib/peerloomSeeder')
 const { shouldAcceptSupersede, supersedePendingNext } = require('./lib/supersedeApply')
-const { setupSeederAdmissionChannel } = require('./seederAdmission')
-const { setupSeederSyncChannel } = require('./seederSync')
-const { classifySeederConnection } = require('./lib/seederPeerFilter')
-const { seederSeenKey, shouldPersistSeederContact } = require('./lib/seederContact')
-const { recordBlockReceived, removeBlockTracking, runSeederRetentionSweep, rangeForCircle, rangeForWriterCircle, recordWriterBlockReceived, removeWriterBlockTracking, runSeederWriterRetentionSweep } = require('./lib/seederRetention')
-const { planSeederLeavePurge } = require('./lib/seederLeavePurge')
-const { summarizeSeederCoverage } = require('./lib/seederCoverage')
-const { revocationNoticeFor, recordRevocationNotice, clearRevocationNotice, loadRevokedCircles } = require('./lib/seederRevocation')
 const { circleIsDeleted, memberHiddenByLeft, memberHiddenByRemoved, shouldAcceptRemovedRow, shouldRecoverFromTombstone } = require('./lib/circleFilter')
 const { memberHiddenByHide, memberLastActiveAt, canHideMember, shouldAcceptHiddenRow } = require('./lib/memberHide')
 const { shouldAcceptWatcherRow, shouldAcceptWatcherRemovedRow, watcherActive, checkWatcherHello, normalizeWatcherLabel, WATCHER_LABEL_MAX } = require('./lib/watcher')
@@ -89,7 +78,6 @@ const { stalledGets, writerSummary, unfetchableWriters, keyPrefix, TRACK_LIMIT }
 const { shouldAttemptAppend, nextAppendHealth } = require('./lib/appendHealth')
 const { shouldEmit, coverageSummary } = require('./lib/lastKnownDiag')
 const { shouldHealSelfTip } = require('./lib/lastKnownHeal')
-const { blindnessVerdict } = require('./lib/blindnessCheck')
 const { repairEscalated: repairValueEscalated, recordRepairFailure, shouldRetryStagedRepair, shouldArmStagedRepairTimer, STAGED_REPAIR_RETRY_MS } = require('./lib/repairRetry')
 const { shouldSwallowFault, parseConflictLog } = require('./lib/conflictSeatbelt')
 const { guardOwnLog } = require('./lib/ownLog')
@@ -218,10 +206,6 @@ const _firstLiveBroadcastMarked = new Set()   // circleIds where we first broadc
 const _firstLiveRecvMarked = new Set()        // circleIds where we first received a peer's live fix
 const _firstLastKnownWriteMarked = new Set()  // circleIds where we first appended our last-known core fix (proposal 2026-06-04 slice 2a)
 const _firstPeerLastKnownMarked = new Set()   // circleIds where we first cached a peer's last-known core tip
-const _seederLastknownTipMarked = new Set()   // coreKeyHex of peer last-known cores whose tip the seeder has replicated (slice 2b)
-// Cores this seeder has already warned about for readable (unencrypted) content.
-// Cleared when the member heals, so a regression warns again.
-const _seederBlindnessWarned = new Set()
 
 let _store = null
 let _localDb = null
@@ -252,15 +236,6 @@ const _lookAgain = createLookAgain({
   mark: (name, extra) => mark(name, extra),
 })
 let _initialized = false
-// Active IPC handler map, swapped in by init based on mode. Defaults to
-// member-mode `handlers` (declared below); seed-mode init reassigns to
-// the restricted seeder handlers from src/seeder.js. The dispatcher at
-// the bottom of this file consults _activeHandlers, never `handlers`
-// directly, so a seed-mode worklet cannot accidentally route a member
-// IPC method (proposal 2026-05-19-blind-seeder-peers Q3 resolution:
-// mode is fixed at process launch and not mixable).
-let _activeHandlers = null
-let _seedMode = false
 // Watch-only desktop (proposal 2026-10-18-watch-only-client): member-mode IPC,
 // but the worklet never becomes a writer. It sends a watcherHello on each
 // circle's pair channel until a member writes its watcher: row. Set by init
@@ -270,61 +245,6 @@ let _watchLabel = 'Desktop watcher'
 // circleId -> 'pending' | 'active' | 'removed', from our own watcher: and
 // watcherRemoved: rows. Watch mode only.
 const _watchStatus = new Map()
-// Seeder build version, passed in by the launcher host at init (proposal
-// 2026-06-05-seeder-update slice 1). Reported via seeder:status and announced
-// to members so the app can surface "update available". null when unknown.
-let _seederVersion = null
-// Seed-mode: operator-set nickname (proposal 2026-07-15-seeder-nickname). One
-// global name per seeder device, persisted in _localDb and sent as the announce
-// `label` for every circle so members show it instead of the hex pubkey. null =
-// unset (members fall back to `Seeder <hex>`).
-let _seederNickname = null
-// Member-side: remote seeder pubkey hex → its reported build version, learned
-// from the admission announce. Advisory + in-memory; surfaced by
-// circle:seeders:list so the mobile app can flag out-of-date seeders.
-const _seederVersions = new Map()
-// Member-side: `${circleId}:${seederPubkey}` → ms timestamp of the last
-// admission announce received from that seeder FOR that circle. An announce is
-// the only signal that proves a seeder actually has the circle: the admission
-// row alone is written locally at circle:create for every followed seeder
-// (admitFollowedSeedersToCircle), so it records intent, not fact. Persisted
-// under `seederseen:` and rehydrated at boot so "last contact" survives a
-// restart, which is the whole point of the field.
-const _seederLastSeen = new Map()
-const SEEDER_SEEN_PREFIX = 'seederseen:'
-// Don't write a row on every announce - they arrive on each channel open, so a
-// busy seeder would churn the local DB for no extra information.
-const SEEDER_SEEN_PERSIST_MS = 60000
-
-// Record that `pubkey` announced itself as a seeder for `circleId` just now.
-// In-memory always, persisted at most once per SEEDER_SEEN_PERSIST_MS.
-function recordSeederContact (circleId, pubkey) {
-  if (typeof circleId !== 'string' || typeof pubkey !== 'string' || pubkey.length !== 64) return
-  const k = seederSeenKey(circleId, pubkey)
-  const now = Date.now()
-  const prev = _seederLastSeen.get(k)
-  _seederLastSeen.set(k, now)
-  if (!shouldPersistSeederContact(prev, now, SEEDER_SEEN_PERSIST_MS)) return
-  _localDb.put(SEEDER_SEEN_PREFIX + k, { circleId, pubkey, at: now })
-    .catch((e) => console.warn('[bare] seeder contact persist failed', e?.message))
-}
-
-// Rehydrate `_seederLastSeen` from the local DB at boot.
-async function hydrateSeederLastSeen () {
-  try {
-    for await (const { value } of _localDb.createReadStream({
-      gt: SEEDER_SEEN_PREFIX,
-      lt: SEEDER_SEEN_PREFIX + '~',
-    })) {
-      if (!value || typeof value.at !== 'number') continue
-      if (typeof value.circleId !== 'string' || typeof value.pubkey !== 'string') continue
-      _seederLastSeen.set(seederSeenKey(value.circleId, value.pubkey), value.at)
-    }
-  } catch (e) {
-    console.warn('[bare] seeder last-seen hydrate failed', e?.message)
-  }
-}
-
 const _circlePeers = new Map()    // circleId → Set<remotePublicKeyHex>
 const _topicToCircle = new Map()  // topicHex → circleId
 const _circleBases = new Map()    // circleId → Autobase instance
@@ -458,12 +378,6 @@ const _lastKnownPeerCores = new Map()
 const _lastKnownCache = new Map()
 const _circleEncKeys = new Map()
 const _lastKnownAnnounced = new Set()
-// circleId → signature of the last-known core-key set last pushed to seeders,
-// so the periodic re-push (slice 2b) only sends on a real delta.
-const _lastSentLastknownSig = new Map()
-// circleId → signature of the writer core-key set last pushed to seeders, so the
-// periodic re-push (slice 3d) only sends when the writer set changes.
-const _lastSentWriterSig = new Map()
 // Phase-2 cutover (slice 3): circleIds whose Autobase lastSeen write we have
 // stopped because every visible member announced a last-known core. Recomputed
 // off the hot path (5s sweep); the location:update + appendLastSeen paths
@@ -482,31 +396,7 @@ let _faultHandlersInstalled = false // guards installFaultHandlers against re-ru
 const _leavingCircles = new Set() // circleIds with a voluntary circle:leave in flight. Set before we append our left: tombstone, cleared on local teardown. Suppresses autoAppendMemberRow so the membership sweep doesn't mistake our just-written self-leave for a stale tombstone and resurrect our member row with a fresh joinedAt -- which would un-leave us on every peer (and fire a spurious member:joined).
 const _lastGoodSnapshot = new Map() // circleId → last successful snapshotCircle result, served when a bounded snapshot times out so the UI stays populated (proposal 2026-06-03c)
 const _lastAppendedPos = new Map() // circleId → { lat, lon } last written to lastSeen (movement-gate state, proposal 2026-05-29)
-// Seed-mode only: per-circle replication state. Each entry holds the
-// bootstrap Hypercore session + the swarm discovery handle so leave can
-// tear both down cleanly. Empty in member mode.
-const _seederCircles = new Map()  // circleId → { core, topicHex, discovery }
-// Seed-mode only: circleIds that carry a seeder:revoked:{circleId} local
-// row. Mirrors the persisted rows in memory so the per-block download hook
-// can clear a revocation cheaply when replication resumes (proposal
-// 2026-05-21 question 4). Populated at boot from loadRevokedCircles.
-const _seederRevokedCircles = new Set()
-// Seed-mode only: last-writer-wins clock per circle, keyed by circleId, value
-// is the updatedAt/revokedAt of the most recent admission verdict we've applied
-// to _seederRevokedCircles. The seeder row's updatedAt bumps on every
-// revoke/admit, so both the `revoked` (revokedAt) and `admitted` (updatedAt)
-// notices carry a value from the same monotonic clock. A notice older than the
-// stored ts is stale — a not-yet-synced member re-asserting its lagging row —
-// and is ignored so it can't flap the flag (proposal 2026-06-11-seeder-readmit).
-// Seeded at boot from the persisted seeder:revoked:* revokedAt.
-const _seederFlagTs = new Map()
-// Member-side: live member-role seeder-admission channels, so
-// circle:seeder:revoke can push a revocation notice to a connected seeder
-// at once instead of waiting for the next connection (proposal 2026-05-21
-// amendment). conn → Map(circleId → { pubkeyHex, sendRevoked }).
-const _memberAdmissionChannels = new Map()
-// conn → remote pubkey hex. Lets openPairChannelsForCircle key the
-// registry above by seeder pubkey when all it has is the connection.
+// conn → remote pubkey hex.
 const _connPubkey = new Map()
 // Per-circle Protomux channels (pair / member-admission / live) opened on
 // the active connections. Tracked so tearDownCircleLocally can close them on
@@ -540,30 +430,6 @@ function closeCircleChannels (circleId) {
 // circle unless we open it explicitly post-hoc.
 // Proposal 2026-05-18-pair-channel-on-circle-add.
 const _activeConns = new Set()
-// Member connections we've attached corestore replication to. A revoked-
-// everywhere seeder is skipped (onSwarmConnection), so resumeSeederReplication
-// can re-attach it on re-admit without double-attaching to a connection that
-// already replicates (proposal 2026-06-11-seeder-readmit-resume-replication).
-const _replicatingConns = new Set()
-// Seed-mode active connections. Tracked so a circle auto-enrolled after
-// a connection already exists can open its admission channel on that
-// connection — Hyperswarm reuses one connection per peer pair, so a new
-// topic join emits no fresh `connection` event. Member-mode equivalent
-// is _activeConns. Proposal amendment 2026-05-20 (blind-seeder auto-follow).
-const _seederActiveConns = new Set()
-// Seed-mode: per-connection admission-channel send handles, so leaveSeederCircle
-// can push the in-band `left` notice to currently-connected members before
-// tearing the circle down (proposal 2026-06-17-seeder-leave-propagation).
-// conn → Map<circleId, { sendLeft }>. Cleaned on connection close.
-const _seederAdmissionChannels = new Map()
-// Open member-side seeder-sync channels. One per live connection; each
-// entry is { resend }. The channel sends the seed bundle only when the
-// remote is a followed seeder (checked at send time), so a channel to a
-// plain member peer just sits idle. circle:create / circle:join and the
-// follow toggle call every resend so a new circle (or a freshly-followed
-// seeder) picks up the bundle without waiting for a reconnect.
-// Proposal amendment 2026-05-20 (blind-seeder auto-follow).
-const _memberSyncChannels = new Set()
 let _selfLastSeen = null          // latest signed location for own pubkey, used by the home map's empty state
 // Per-circle sharing state. circleId → { enabled, expiresAt, expiryTimer }.
 // Missing entry = enabled (default-on). Persisted as one Hyperbee row per
@@ -897,8 +763,7 @@ function isLivePlace (place) {
 }
 
 // IPC duplex. On mobile the RN shell exposes BareKit.IPC. On a standalone
-// bare-runtime CLI launch (the desktop blind-seeder launcher spawns
-// `bare src/bare.js --seed`) BareKit is undefined; bridge to bare-process
+// bare-runtime CLI launch (the desktop watcher) BareKit is undefined; bridge to bare-process
 // stdio so the host parent can pipe the same JSON-newline IPC over the
 // subprocess's stdin/stdout.
 //
@@ -1315,18 +1180,8 @@ const handlers = {
     const invite = buildInvite({ circleId, name, circleKey, bootstrap, encryptionKey, inviterPublicKey: ownerPublicKey })
 
     joinCircleTopic(circleId, circleKey)
-    // Open pair + admission channels for the new circle on any live
-    // connection (e.g. an existing connection to a followed seeder for
-    // another circle) so the seeder's announce can be received here.
+    // Open the pair channel for the new circle on any live connection.
     openPairChannelsForCircle(circleId, base)
-
-    // Auto-follow (proposal amendment 2026-05-20): push the updated
-    // bundle to followed seeders so the new circle seeds, and write the
-    // admission rows directly — the founder is the writer here, so the
-    // seeder shows up in every member's Seeders list immediately with no
-    // announce handshake.
-    repushFollowedSeeders().catch(() => {})
-    admitFollowedSeedersToCircle(circleId, base).catch(() => {})
 
     return { circleId, circleKey, bootstrap, encryptionKey, name, ownerPublicKey, createdAt, invite }
   },
@@ -1619,10 +1474,6 @@ const handlers = {
     }
     await _localDb.put('circles:joined:' + circleId, record)
 
-    // Auto-follow: push the updated bundle to followed seeders so the
-    // joined circle seeds too (proposal amendment 2026-05-20).
-    repushFollowedSeeders().catch(() => {})
-
     return { ...record, alreadyJoined: false }
   },
 
@@ -1913,204 +1764,6 @@ const handlers = {
     return { ok: true }
   },
 
-  // Mint a seed-only invite for a circle the local device is a member of.
-  // Proposal 2026-05-19-blind-seeder-peers slice 3b. The seed invite uses
-  // the /circle/seed path and intentionally omits any encryption-key field
-  // so a blind seeder consuming it cannot decrypt circle content. The
-  // optional label is for the inviter's own record-keeping and is NOT
-  // baked into the URL (it lands on the seeder:{pubkey} row at admission
-  // time in slice 3d).
-  'circle:invite:seed': async ({ circleId } = {}) => {
-    if (!_initialized) throw new Error('worklet not initialized')
-    if (typeof circleId !== 'string') throw new Error('circleId must be a string')
-    const record = await _localDb.get('circles:joined:' + circleId)
-    if (!record?.value) throw new Error('not a member of that circle')
-    const { name, circleKey, bootstrap } = record.value
-    // Defense-in-depth (bugfix 2026-06-19): refuse to mint a seed invite from a
-    // franken local record whose circleId disagrees with the founder-written
-    // circle.id in our own view — it would enroll a phantom on the blind seeder.
-    const base = _circleBases.get(circleId)
-    let viewRow = null
-    if (base) { try { viewRow = await base.view.get('circle') } catch (e) { /* view not ready */ } }
-    if (inviteCircleIdMismatch(circleId, viewRow?.value)) {
-      throw new Error('refusing to mint a seed invite: local record does not match this circle')
-    }
-    const liveName = resolveCircleName(name, viewRow)
-    const inviterPublicKey = b4a.toString(_identity.publicKey, 'hex')
-    const invite = buildSeedInvite({ circleId, name: liveName, circleKey, bootstrap, inviterPublicKey })
-    return { invite, name: liveName }
-  },
-
-  // List the current (non-revoked) seeders for a circle the local device
-  // is a member of. Proposal 2026-05-19-blind-seeder-peers slice 3b.
-  // Reads the autobase view's `seeder:` prefix; the apply branch already
-  // rejected malformed / unauthorized rows, so consumers can trust the
-  // shape returned here. Settings UI in slice 4 renders this list.
-  'circle:seeders:list': async ({ circleId } = {}) => {
-    if (!_initialized) throw new Error('worklet not initialized')
-    if (typeof circleId !== 'string') throw new Error('circleId must be a string')
-    const base = _circleBases.get(circleId)
-    if (!base) throw new Error('unknown circle: ' + circleId)
-    const seeders = []
-    for await (const { value } of base.view.createReadStream({
-      gt: 'seeder:',
-      lt: 'seeder:~',
-    })) {
-      // `left` rows are seeders that left/were removed — hidden entirely
-      // (proposal 2026-06-17-seeder-leave-propagation), unlike `revoked`.
-      if (!value || value.revoked === true || value.left === true) continue
-      seeders.push({
-        pubkey: value.pubkey,
-        addedBy: value.addedBy,
-        addedAt: value.addedAt,
-        updatedAt: value.updatedAt,
-        label: typeof value.label === 'string' ? value.label : null,
-        // Build version learned from the seeder's admission announce (proposal
-        // 2026-06-05-seeder-update slice 1). undefined → never connected this
-        // session; null → connected but pre-version (old) seeder.
-        version: _seederVersions.has(value.pubkey) ? _seederVersions.get(value.pubkey) : undefined,
-        // ms of the last admission announce from this seeder for this circle,
-        // or null if it has never announced here. The admission row alone does
-        // not imply coverage - it is written locally for every followed seeder
-        // at circle:create - so this is the field that says whether the seeder
-        // really has the circle.
-        lastSeenAt: _seederLastSeen.get(seederSeenKey(circleId, value.pubkey)) ?? null,
-      })
-    }
-    return { seeders }
-  },
-
-  // Mint seed invites for every encrypted circle this device is in,
-  // newline-joined into one bundle. Proposal amendment 2026-05-19
-  // (global seeder setup): a seeder operator wants one device covering
-  // all their circles, so the UI mints the whole set in one action.
-  // Legacy unencrypted circles can't take a blind seeder (no encryption
-  // boundary to hide behind) — they're skipped and counted. Each bundle
-  // line is an independent /circle/seed URL that round-trips through
-  // parseSeedInvite; no new invite grammar.
-  'circle:invite:seed:all': async () => {
-    if (!_initialized) throw new Error('worklet not initialized')
-    const { entries, skipped } = await collectSeedInvites()
-    return {
-      bundle: entries.map((e) => e.invite).join('\n'),
-      invites: entries.map(({ circleId, name }) => ({ circleId, name })),
-      skipped,
-    }
-  },
-
-  // Every seeder across every circle this device is in, grouped by
-  // seeder pubkey so the Settings UI renders one row per seeder device
-  // (each listing the circles it covers). Proposal amendment 2026-05-19
-  // (global seeder setup). Includes revoked rows with a revoked flag so
-  // the UI can show per-circle state.
-  'seeders:listAll': async () => {
-    if (!_initialized) throw new Error('worklet not initialized')
-    const byPubkey = new Map()
-    for (const [circleId, base] of _circleBases) {
-      let circleName = circleId.slice(0, 8)
-      try {
-        const circleRow = await base.view.get('circle')
-        circleName = shownText(circleRow?.value?.name) || circleName
-      } catch {}
-      try {
-        for await (const { value } of base.view.createReadStream({
-          gt: 'seeder:',
-          lt: 'seeder:~',
-        })) {
-          if (!value || typeof value.pubkey !== 'string') continue
-          // A seeder that left / was removed is hidden entirely (proposal
-          // 2026-06-17-seeder-leave-propagation). If this is its only circle,
-          // the seeder won't appear at all; if it's still live elsewhere, just
-          // this circle is dropped from its list.
-          if (value.left === true) continue
-          let entry = byPubkey.get(value.pubkey)
-          if (!entry) {
-            entry = { pubkey: value.pubkey, label: null, followed: false, circles: [] }
-            byPubkey.set(value.pubkey, entry)
-          }
-          if (!entry.label && typeof value.label === 'string') entry.label = value.label
-          // lastSeenAt distinguishes a seeder that has actually announced for
-          // this circle from one merely admitted at circle:create. null = never
-          // heard from for this circle, i.e. it is NOT known to hold it. The
-          // held/unconfirmed split is derived from this by summarizeSeederCircles
-          // so there is exactly one source of truth.
-          entry.circles.push({
-            circleId,
-            name: circleName,
-            revoked: value.revoked === true,
-            lastSeenAt: _seederLastSeen.get(seederSeenKey(circleId, value.pubkey)) ?? null,
-          })
-          // Build version learned from this seeder's admission announce (proposal
-          // 2026-06-05-seeder-update slice 1). undefined = not connected this
-          // session; null = connected but pre-version (out-of-date) seeder.
-          if (_seederVersions.has(value.pubkey)) entry.version = _seederVersions.get(value.pubkey)
-        }
-      } catch {}
-    }
-    // Mark which seeders are followed (auto-enrolled in new circles).
-    // Proposal amendment 2026-05-20 (blind-seeder auto-follow).
-    for (const entry of byPubkey.values()) {
-      entry.followed = await isFollowedSeeder(entry.pubkey)
-    }
-    return { seeders: Array.from(byPubkey.values()) }
-  },
-
-  // Toggle a seeder as "followed" — when on, this device auto-pushes
-  // seed invites for every circle it creates/joins to that seeder over
-  // the seeder-sync channel, and auto-approves its announces. Off by
-  // default; the user opts in per device. Proposal amendment 2026-05-20.
-  'circle:seeder:follow:set': async ({ pubkey, enabled } = {}) => {
-    if (!_initialized) throw new Error('worklet not initialized')
-    if (typeof pubkey !== 'string' || pubkey.length !== 64) {
-      throw new Error('pubkey must be a 64-char hex string')
-    }
-    if (enabled) {
-      await _localDb.put('seederfollow:' + pubkey, { pubkey, since: Date.now() })
-      // Push the current bundle immediately if we already have an open
-      // sync channel to this seeder (it just became followed).
-      repushFollowedSeeders().catch(() => {})
-    } else {
-      await _localDb.del('seederfollow:' + pubkey).catch(() => {})
-    }
-    return { ok: true, pubkey, enabled: !!enabled }
-  },
-
-  // Pair with a seeder by scanning its QR (proposal 2026-06-22). Parse the
-  // pairing link, join its one-time rendezvous topic, and push our seed bundle
-  // to the connection whose authenticated remote pubkey matches the QR's seeder
-  // (the security anchor). Resolves when the seeder acks the enroll, or after a
-  // timeout. Also marks the seeder followed so future circles auto-push.
-  'seeder:pair:scan': async ({ link } = {}) => {
-    if (!_initialized) throw new Error('worklet not initialized')
-    if (!SEEDER_PAIR_ENABLED) throw new Error('seeder pairing is disabled')
-    const parsed = parseSeederPairLink(link)
-    if (!parsed.ok) throw new Error('invalid pairing link: ' + (parsed.error ?? 'unknown'))
-    if (_pairScan) throw new Error('a pairing is already in progress')
-    const { rv, seeder } = parsed
-    const topic = seederPairTopic(rv)
-    const topicHex = b4a.toString(topic, 'hex')
-    try { _swarm.join(topic, { server: true, client: true }) } catch (e) {
-      throw new Error('rendezvous join failed: ' + (e?.message ?? String(e)))
-    }
-    return await new Promise((resolve) => {
-      const timer = setTimeout(() => finishPairScan({ ok: false, error: 'timed out waiting for the seeder' }), SEEDER_PAIR_SCAN_TIMEOUT_MS)
-      if (typeof timer.unref === 'function') timer.unref()
-      _pairScan = { rv, topic, topicHex, seederKeyHex: seeder, timer, resolve }
-      mark('seeder:pair:scan-started', { seeder: seeder.slice(0, 8) })
-      // Cover the rare case where we're already connected to the seeder.
-      for (const conn of _activeConns) {
-        if (_connPubkey.get(conn) === seeder) maybeSetupPairScanChannel(conn, seeder)
-      }
-    })
-  },
-
-  // Revoke an admitted seeder. Proposal 2026-05-19-blind-seeder-peers
-  // slice 3b. Writes a tombstone row signed by the local member. Apply
-  // branch + peer-filter (slice 3d) enforce the revocation across the
-  // fleet: members refuse swarm connections to revoked seeder pubkeys.
-  // Idempotent on already-revoked rows in the sense that re-revoking
-  // just bumps updatedAt; harmless. Refuses on absent rows so callers
-  // get a clear error rather than a silent no-op.
   // PeerLoom Seeder (proposals/2026-10-13-peerloom-seeder.md).
   'pls:list': async () => plsList(),
   'pls:pair': async ({ link } = {}) => {
@@ -2124,80 +1777,6 @@ const handlers = {
   },
   'pls:forget': async ({ seederKey } = {}) => plsForget(seederKey),
   'pls:prompt:dismiss': async () => { await _localDb.put(PLS_PROMPT_DISMISSED, { at: Date.now() }); return { ok: true } },
-
-  'circle:seeder:revoke': async ({ circleId, pubkey } = {}) => {
-    if (!_initialized) throw new Error('worklet not initialized')
-    if (typeof circleId !== 'string') throw new Error('circleId must be a string')
-    if (typeof pubkey !== 'string' || pubkey.length !== 64) {
-      throw new Error('pubkey must be a 64-char hex string')
-    }
-    const base = _circleBases.get(circleId)
-    if (!base) throw new Error('unknown circle: ' + circleId)
-    if (!base.writable) throw new Error('not yet a writer for this circle')
-    const existingNode = await base.view.get('seeder:' + pubkey)
-    const existing = existingNode?.value
-    if (!existing) throw new Error('no seeder with that pubkey in this circle')
-    const revokerPubkeyHex = b4a.toString(_identity.publicKey, 'hex')
-    const unsigned = buildSeederRevoke({ existing, revokerPubkeyHex, now: Date.now() })
-    if (!unsigned) throw new Error('existing seeder row is malformed; cannot revoke')
-    const signed = signValue(unsigned, _identity.secretKey)
-    await base.append({ type: 'put', key: 'seeder:' + pubkey, value: signed })
-    // Push the content-blind notice to the seeder over any live connection
-    // right away, so its dashboard updates without waiting for a reconnect
-    // (proposal 2026-05-21 amendment). Best-effort.
-    notifySeederRevoked(circleId, pubkey, unsigned.revokedAt)
-    return { ok: true, circleId, pubkey }
-  },
-
-  // Remove a seeder from this circle's list entirely (proposal 2026-06-17
-  // -seeder-leave-propagation). Writes a `left` tombstone — distinct from
-  // revoke, which lingers for re-admit. The manual counterpart to the seeder's
-  // in-band "left" notice: use it to clear a seeder that's gone (e.g. it left
-  // while no member was connected, so the in-band signal was never delivered).
-  // A later re-announce from the same seeder auto-re-admits it (left is not a
-  // durable trust decision; see handleSeederAnnounce).
-  'circle:seeder:remove': async ({ circleId, pubkey } = {}) => {
-    if (!_initialized) throw new Error('worklet not initialized')
-    if (typeof circleId !== 'string') throw new Error('circleId must be a string')
-    if (typeof pubkey !== 'string' || pubkey.length !== 64) {
-      throw new Error('pubkey must be a 64-char hex string')
-    }
-    const base = _circleBases.get(circleId)
-    if (!base) throw new Error('unknown circle: ' + circleId)
-    if (!base.writable) throw new Error('not yet a writer for this circle')
-    const wrote = await writeSeederGone(circleId, base, pubkey)
-    if (!wrote) throw new Error('no removable seeder with that pubkey in this circle')
-    return { ok: true, circleId, pubkey }
-  },
-
-  // Admit a seeder (fresh or re-admit) for a circle the local device is a
-  // member of. Proposal 2026-05-19-blind-seeder-peers slice 3d. Called by
-  // the shell when the user approves a seeder:announced prompt OR when the
-  // user wants to re-admit a previously-revoked seeder via Settings.
-  // The seeder pubkey is signed into the row by the local member (writer
-  // field); apply branch ensures the writer is a current circle member.
-  'circle:seeder:approve': async ({ circleId, pubkey, label } = {}) => {
-    if (!_initialized) throw new Error('worklet not initialized')
-    if (typeof circleId !== 'string') throw new Error('circleId must be a string')
-    if (typeof pubkey !== 'string' || pubkey.length !== 64) {
-      throw new Error('pubkey must be a 64-char hex string')
-    }
-    if (label !== undefined && label !== null && typeof label !== 'string') {
-      throw new Error('label must be a string if provided')
-    }
-    const result = await approveSeederRow(circleId, pubkey, label)
-    // Re-admit of a previously-revoked seeder (proposal 2026-06-11-seeder-readmit):
-    // (1) tell the seeder explicitly so it clears its revoked flag now (the seed
-    // can't read the encrypted row, and we no longer rely on the fragile
-    // any-block-clears-it heuristic), and (2) resume replication so a seeder that
-    // was revoked-everywhere (skipped at connect time) starts receiving blocks
-    // and re-seeds.
-    if (result?.reAdmit) {
-      notifySeederAdmitted(circleId, pubkey, result.updatedAt)
-      resumeSeederReplication(pubkey)
-    }
-    return result
-  },
 
   // Owner-only rename. Appends a fresh `circle:` row with the new name
   // retaining the rest of the row. The apply branch already restricts
@@ -3825,7 +3404,6 @@ function openMoves () {
       // Nothing more goes out in this circle, and nobody is let in.
       silence: (circleId) => {
         closeCircleChannels(circleId)
-        for (const perConn of _memberAdmissionChannels.values()) perConn.delete(circleId)
         liveChannelDropCircle(circleId)
       },
       open: openPairChannelsForCircle,
@@ -3870,7 +3448,6 @@ function openMoves () {
         }
         const circle = (await base.view.get('circle')).value
         if (circle.deleted) send({ event: 'circle:deleted', data: { circleId, circleName: shownText(circle.name) || 'Circle', deletedAt: circle.deletedAt } })
-        repushFollowedSeeders().catch(() => {})
       },
       writePresence: async (circleId) => {
         const { enabled, expiresAt } = getCircleSharing(circleId)
@@ -5056,7 +4633,6 @@ async function tearDownCircleLocally (circleId) {
   // about to close -- breaking writer re-admission and live presence on
   // the rejoined circle (the warm leave->rejoin "join did nothing" path).
   closeCircleChannels(circleId)
-  for (const perConn of _memberAdmissionChannels.values()) perConn.delete(circleId)
   // Drop ephemeral live state for the circle (proposal 2026-06-04 phase 1).
   _liveLastSeen.delete(circleId)
   liveChannelDropCircle(circleId)
@@ -5082,8 +4658,6 @@ async function tearDownCircleLocally (circleId) {
   _lastSeenCutoverCircles.delete(circleId)
   _lastSeenCutoverChecked.delete(circleId)
   _cutoverBlockedMarked.delete(circleId)
-  _lastSentLastknownSig.delete(circleId)
-  _lastSentWriterSig.delete(circleId)
   for (const key of Array.from(_circlePlaces.keys())) {
     if (key.startsWith(circleId + '|')) _circlePlaces.delete(key)
   }
@@ -6149,654 +5723,12 @@ async function mountCircleAutobase (circleId, bootstrapHex, encryptionKeyHex, { 
   return base
 }
 
-// Seed-mode counterpart of mountCircleAutobase. Opens the bootstrap
-// Hypercore for the circle (via corestore namespace) so corestore.replicate
-// can offer it to connecting member peers, then joins the swarm topic so
-// peers find this seeder. Proposal 2026-05-19-blind-seeder-peers slice 3c.
-//
-// What this does NOT do: open the circle's Autobase, decrypt any blocks,
-// or call any apply branch. The seeder is a dumb block-forwarder for the
-// bootstrap core. View core + later writer cores reach the seeder via
-// corestore's on-demand session opening as peers ask for them through
-// the replication mux — provided the seeder has those cores in its store.
-// Multi-writer circles will need the slice 3d admission protocol to push
-// additional writer-core keys to the seeder; v1 of this slice only
-// guarantees bootstrap-core replication.
-async function mountSeederCircle (enrollment) {
-  const { circleId, circleKey, bootstrap } = enrollment
-  if (_seederCircles.has(circleId)) return _seederCircles.get(circleId)
-  const ns = _store.namespace(circleId)
-  const core = ns.get({ key: b4a.from(bootstrap, 'hex') })
-  await core.ready()
-  // Track per-block receive time so the retention sweep can drop blocks
-  // older than the user's pruneOlderThan threshold. Proposal 2026-05-19
-  // slice 5. The 'download' event fires per block as replication
-  // progresses; receivedAt is when the seeder first stored the block,
-  // not when the member wrote it (which we can't read without the
-  // encryption key).
-  const onDownload = (index) => {
-    recordBlockReceived(_localDb, circleId, index, Date.now()).catch((e) => {
-      console.warn('[bare] seeder block-track failed', circleId, index, e?.message)
-    })
-    // The revocation flag is now cleared ONLY by an explicit `admitted` notice
-    // on the admission channel (handleSeederAdmittedNotice), not by block
-    // downloads (proposal 2026-06-11-seeder-readmit). The old "any download
-    // clears the revoke" heuristic was fundamentally broken: revoking appends a
-    // block to the member's core, and on a still-live connection the seeder
-    // downloaded that very block and cleared the revoke ~12ms after recording
-    // it, so a revoke never stuck. Re-admission is explicit instead.
-    // Coarse instrumentation: log every 10th block so the seeder.log
-    // shows replication progress without flooding on a fast initial sync.
-    if (index % 10 === 0 || index < 5) {
-      mark('seeder:block-downloaded', { circleId, index, length: core.length, contiguousLength: core.contiguousLength })
-    }
-  }
-  core.on('download', onDownload)
-  // Hypercore's default replication is reactive — peers exchange "have"
-  // bitfields and the core fetches blocks the peer offers. On a fresh
-  // mount the seeder may not actively pull historical blocks until a
-  // get() is called. Force a background download of every block so the
-  // seeder can serve the full core to other peers even when no member
-  // is requesting via the seeder. linear:false lets blocks arrive in
-  // any order; the retention sweep doesn't care.
-  core.download({ start: 0, end: -1, linear: false })
-  const topic = topicForCircleKey(circleKey)
-  const topicHex = b4a.toString(topic, 'hex')
-  _topicToCircle.set(topicHex, circleId)
-  const discovery = _swarm.join(topic, { server: true, client: true })
-  // lastknownCores: pubkeyHex → that member's last-known core (opened blind,
-  // tip-only, served to offline-last-known requesters). Proposal 2026-06-04 2b.
-  // writerCores: coreKeyHex → a member's Autobase writer core (opened blind,
-  // full history downloaded, so the seeder mirrors every member's contributions
-  // and not just the founder's bootstrap. Proposal 2026-05-19 slice 3d.
-  // bootstrap kept on the entry so the per-connection admission setup
-  // (onSeederSwarmConnection) can derive the bootstrap-bound channel id without
-  // re-reading the enrolled row. Proposal 2026-06-11-circleid-channel-binding.
-  _seederCircles.set(circleId, { core, topicHex, discovery, onDownload, bootstrap, lastknownCores: new Map(), writerCores: new Map() })
-  mark('seeder:mounted', { circleId, bootstrap: bootstrap.slice(0, 8), authorityLength: core.length, contiguousLength: core.contiguousLength })
-  // Open the seed-role admission channel for this circle on every
-  // existing connection. New connections get it via onSeederSwarmConnection;
-  // this covers circles auto-enrolled after a connection already formed,
-  // so the seeder can announce itself for them (proposal amendment
-  // 2026-05-20). At boot _seederActiveConns is empty — harmless no-op.
-  const seederPubkeyHex = b4a.toString(_identity.publicKey, 'hex')
-  for (const conn of _seederActiveConns) {
-    // Re-enroll over a persistent connection: the admission channel from before
-    // the leave is still open on both sides, so just re-send the announce on it
-    // (recreating the channel here is racy — create-failed / never-opens — and
-    // was the re-enroll resurrection bug). Only create a fresh channel when none
-    // exists for this connection (first enroll, or after a reconnect).
-    const existing = _seederAdmissionChannels.get(conn)?.get(circleId)
-    if (existing && typeof existing.sendAnnounce === 'function') {
-      existing.sendAnnounce()
-      mark('seeder:announce-channel-open', { circleId, remote: 'post-mount-reannounce' })
-      continue
-    }
-    const handle = setupSeederAdmissionChannel({
-      conn,
-      role: 'seed',
-      circleId,
-      bootstrap,
-      seederPubkey: seederPubkeyHex,
-      label: () => _seederNickname,
-      version: _seederVersion,
-      onRevoked: handleSeederRevocationNotice,
-      onAdmitted: handleSeederAdmittedNotice,
-      onLastknownCores: handleSeederLastknownCores,
-      onWriterCores: handleSeederWriterCores,
-      mark,
-    })
-    trackSeederAdmissionChannel(conn, circleId, handle)
-    mark('seeder:announce-channel-open', { circleId, remote: 'post-mount' })
-  }
-  return _seederCircles.get(circleId)
-}
-
-// Re-send the announce (which now carries the current nickname) on every live
-// admission channel, so an operator nickname change propagates to connected
-// members without waiting for a reconnect (proposal 2026-07-15-seeder-nickname).
-function reannounceSeederToAll () {
-  for (const conn of _seederActiveConns) {
-    const perConn = _seederAdmissionChannels.get(conn)
-    if (!perConn) continue
-    for (const handle of perConn.values()) {
-      if (typeof handle?.sendAnnounce === 'function') {
-        try { handle.sendAnnounce() } catch {}
-      }
-    }
-  }
-}
-
-// Seed-mode handler for an inbound revocation notice on the admission
-// channel. Advisory and UI-only (proposal 2026-05-21 question 1): records
-// the seeder:revoked:{circleId} local row so seeder:enrolled:list can flag
-// the circle, and takes no automatic or network action — the seeder keeps
-// announcing and joining the topic so re-admission stays instant. Only
-// records for an enrolled circle; the admission channel is per-circle and
-// opened only for enrolled circles, so this gate is belt-and-suspenders.
-async function handleSeederRevocationNotice ({ circleId, revokedAt }) {
-  if (!_seederCircles.has(circleId)) {
-    mark('seeder:revocation-notice-unenrolled', { circleId })
-    return
-  }
-  // Last-writer-wins: ignore a revoked notice older than the verdict we've
-  // already applied for this circle, so a not-yet-synced member re-asserting
-  // its lagging row can't undo a newer re-admit and flap the flag (proposal
-  // 2026-06-11-seeder-readmit). A null revokedAt (legacy member, pre-revokedAt)
-  // can't be ordered, so it always applies — no regression for old peers.
-  if (typeof revokedAt === 'number' && Number.isFinite(revokedAt)) {
-    const applied = _seederFlagTs.get(circleId)
-    if (typeof applied === 'number' && revokedAt < applied) {
-      mark('seeder:revoke-notice-stale', { circleId, revokedAt, applied })
-      return
-    }
-  }
-  try {
-    await recordRevocationNotice(_localDb, { circleId, revokedAt, now: Date.now() })
-    _seederRevokedCircles.add(circleId)
-    if (typeof revokedAt === 'number' && Number.isFinite(revokedAt)) _seederFlagTs.set(circleId, revokedAt)
-    mark('seeder:revocation-noticed', { circleId, revokedAt })
-  } catch (e) {
-    mark('seeder:revocation-record-failed', { circleId, err: e?.message ?? String(e) })
-  }
-}
-
-// Seed-mode handler for an inbound explicit `admitted` notice on the admission
-// channel (proposal 2026-06-11-seeder-readmit). Clears the seeder:revoked
-// flag for this circle so the dashboard stops showing it revoked and the
-// circle re-seeds. Idempotent: a no-op if the circle wasn't flagged revoked.
-async function handleSeederAdmittedNotice ({ circleId, updatedAt }) {
-  // Last-writer-wins: ignore an admitted notice older than the verdict we've
-  // already applied, so a not-yet-synced member re-asserting a stale admitted
-  // can't undo a newer revoke and flap the flag (proposal 2026-06-11-seeder-
-  // readmit). A null updatedAt (legacy member) can't be ordered, so it always
-  // applies. Record the ts even when not currently revoked, so a later stale
-  // revoke is ordered against this admit and rejected.
-  if (typeof updatedAt === 'number' && Number.isFinite(updatedAt)) {
-    const applied = _seederFlagTs.get(circleId)
-    if (typeof applied === 'number' && updatedAt < applied) {
-      mark('seeder:admit-notice-stale', { circleId, updatedAt, applied })
-      return
-    }
-    _seederFlagTs.set(circleId, updatedAt)
-  }
-  if (!_seederRevokedCircles.has(circleId)) return
-  _seederRevokedCircles.delete(circleId)
-  try {
-    await clearRevocationNotice(_localDb, circleId)
-    mark('seeder:admit-noticed', { circleId })
-  } catch (e) {
-    mark('seeder:admit-clear-failed', { circleId, err: e?.message ?? String(e) })
-  }
-}
-
-// One pass of the seeder retention sweep. Reads pruneOlderThan from the
-// seeder:retention:{circleId} sidecar for every currently-mounted circle;
-// pure helper picks the stale block seqs; we call core.clear + drop the
-// per-block tracker row. Proposal 2026-05-19-blind-seeder-peers slice 5.
-// Estimate a core's per-block byte size for the sweep's reclaimed-bytes
-// diagnostic. byteLength is the authority total and doesn't drop on clear(),
-// and exact per-block sizes aren't cheaply available on a blind core, so the
-// average is the honest cheap proxy (seeder blocks are uniform lastSeen/
-// transition ops). Physical disk is reclaimed by the next RocksDB compaction.
-function avgBlockBytes (core) {
-  const len = core?.length || 0
-  const bytes = core?.byteLength || 0
-  return len > 0 && bytes > 0 ? Math.round(bytes / len) : 0
-}
-
-async function runOneSeederRetentionSweep () {
-  return runSeederRetentionSweep({
-    localDb: _localDb,
-    enrolledCircles: Array.from(_seederCircles.keys()),
-    getRetentionMs: async (circleId) => {
-      const row = await _localDb.get('seeder:retention:' + circleId)
-      const v = row?.value?.pruneOlderThan
-      return typeof v === 'number' ? v : null
-    },
-    clearBlock: async (circleId, seq) => {
-      const entry = _seederCircles.get(circleId)
-      if (!entry?.core) return 0
-      const bytes = avgBlockBytes(entry.core)
-      try {
-        await entry.core.clear(seq, seq + 1)
-      } finally {
-        await removeBlockTracking(_localDb, circleId, seq).catch(() => {})
-      }
-      return bytes
-    },
-    now: Date.now(),
-  })
-}
-
-// One pass of the per-member writer-core retention sweep (storage audit
-// 2026-06-22). Same time-based pruneOlderThan policy as the bootstrap
-// sweep above, applied to every mounted circle's writer cores so the
-// launcher retention knob actually bounds them. Clears on the specific
-// writer core (independent seq space), not entry.core.
-async function runOneSeederWriterRetentionSweep () {
-  const writerCores = []
-  for (const [circleId, entry] of _seederCircles) {
-    if (!entry?.writerCores) continue
-    for (const coreKey of entry.writerCores.keys()) writerCores.push({ circleId, coreKey })
-  }
-  return runSeederWriterRetentionSweep({
-    localDb: _localDb,
-    writerCores,
-    getRetentionMs: async (circleId) => {
-      const row = await _localDb.get('seeder:retention:' + circleId)
-      const v = row?.value?.pruneOlderThan
-      return typeof v === 'number' ? v : null
-    },
-    clearBlock: async (circleId, coreKey, seq) => {
-      const entry = _seederCircles.get(circleId)
-      const core = entry?.writerCores?.get(coreKey)
-      if (!core) return 0
-      const bytes = avgBlockBytes(core)
-      try {
-        await core.clear(seq, seq + 1)
-      } finally {
-        await removeWriterBlockTracking(_localDb, circleId, coreKey, seq).catch(() => {})
-      }
-      return bytes
-    },
-    now: Date.now(),
-  })
-}
-
-// Register a seed-role admission channel's send handles so leaveSeederCircle can
-// later push the in-band `left` notice over it (proposal 2026-06-17-seeder-leave
-// -propagation). No-op for older handles lacking sendLeft.
-function trackSeederAdmissionChannel (conn, circleId, handle) {
-  if (!handle || typeof handle.sendLeft !== 'function') return
-  let perConn = _seederAdmissionChannels.get(conn)
-  if (!perConn) { perConn = new Map(); _seederAdmissionChannels.set(conn, perConn) }
-  // Keep sendLeft (push the leave notice) + sendAnnounce (re-announce on
-  // re-enroll over this same still-open channel — see leaveSeederCircle /
-  // mountSeederCircle). We deliberately do NOT close the channel on leave:
-  // recreating a per-circle admission channel on a persistent Hyperswarm
-  // connection is racy (create-failed, or it never reaches onopen). Keeping it
-  // open and re-sending the announce is the reliable re-enroll path.
-  perConn.set(circleId, { sendLeft: handle.sendLeft, sendAnnounce: handle.sendAnnounce, channel: handle.channel })
-}
-
-async function leaveSeederCircle (circleId) {
-  _seederRevokedCircles.delete(circleId)
-  // Tell currently-connected members we're leaving BEFORE tearing down, so each
-  // writes a `left` tombstone and the seeder vanishes from their Seeders list
-  // (proposal 2026-06-17-seeder-leave-propagation). The Hyperswarm connection is
-  // shared across circles and is NOT closed here, so the admission channel is
-  // still live to carry this frame. Best-effort: members not connected right now
-  // never receive it and rely on the manual Remove in Settings.
-  // Push the leave notice over each connected member's admission channel, but
-  // KEEP the channel open (do not close, do not drop the registry entry): a
-  // re-enroll re-announces over this same channel (mountSeederCircle), which is
-  // reliable, whereas closing + recreating on a persistent connection is racy
-  // (the recreate hits create-failed or never reaches onopen, so the seeder
-  // never reappears on members).
-  let leftSent = 0
-  for (const perConn of _seederAdmissionChannels.values()) {
-    const h = perConn.get(circleId)
-    if (h && h.sendLeft()) leftSent++
-  }
-  if (leftSent > 0) mark('seeder:left-notice-pushed', { circleId, sent: leftSent })
-  // Decide which stored cores to wipe before anything is torn down. The
-  // enrolled row for this circle is still present here (seeder:leave deletes it
-  // after this returns), so every reference is visible.
-  const plan = planSeederLeavePurge({
-    circleId,
-    enrolled: await readSeederRows('seeder:enrolled:', (v) => ({ circleId: v?.circleId, bootstrap: v?.bootstrap })),
-    writers: await readSeederRows('seeder:writerCore:', (v) => ({ circleId: v?.circleId, coreKey: v?.coreKey })),
-    lastknown: await readSeederRows('seeder:lastknownCore:', (v) => ({ circleId: v?.circleId, coreKey: v?.coreKey })),
-  })
-  const entry = _seederCircles.get(circleId)
-  // Open cores for this circle, by key, so a mounted circle reuses its sessions.
-  const openByKey = new Map()
-  if (entry) {
-    try {
-      const topic = b4a.from(entry.topicHex, 'hex')
-      await _swarm.leave(topic).catch(() => {})
-    } catch {}
-    _topicToCircle.delete(entry.topicHex)
-    if (entry.onDownload && entry.core) {
-      try { entry.core.off('download', entry.onDownload) } catch {}
-    }
-    if (entry.core) openByKey.set(b4a.toString(entry.core.key, 'hex'), entry.core)
-    for (const c of entry.lastknownCores?.values() ?? []) openByKey.set(b4a.toString(c.key, 'hex'), c)
-    for (const [coreKey, c] of entry.writerCores ?? []) {
-      const fn = entry.writerOnDownload?.get(coreKey)
-      if (fn) { try { c.off('download', fn) } catch {} }
-      openByKey.set(coreKey, c)
-    }
-  }
-  // Wipe the blocks of every core only this circle used. clear() deletes the
-  // stored block data (the ciphertext positions and view entries); only the
-  // small tree metadata stays.
-  let cleared = 0
-  for (const key of plan.clear) {
-    try {
-      const core = openByKey.get(key) ?? openPeerCore(_store, key, null)
-      await core.ready()
-      if (core.length > 0) await core.clear(0, core.length)
-      openByKey.delete(key)
-      await core.close().catch(() => {})
-      cleared++
-    } catch (e) {
-      mark('seeder:leave-clear-failed', { circleId, coreKey: key.slice(0, 8), err: e?.message })
-    }
-  }
-  // Anything still open (a shared core, or one whose clear failed) is closed
-  // but left intact.
-  for (const c of openByKey.values()) { try { await c.close() } catch {} }
-  if (entry) {
-    entry.lastknownCores?.clear()
-    entry.writerCores?.clear()
-    entry.writerOnDownload?.clear()
-  }
-  // Forget this circle's persisted rows whether or not it was mounted: core
-  // keys (2b, slice 3d) and the per-block retention tracking for the bootstrap
-  // and writer cores (storage audit 2026-06-22).
-  for (const range of [
-    { gt: 'seeder:lastknownCore:' + circleId + ':', lt: 'seeder:lastknownCore:' + circleId + ':~' },
-    { gt: 'seeder:writerCore:' + circleId + ':', lt: 'seeder:writerCore:' + circleId + ':~' },
-    rangeForWriterCircle(circleId),
-    rangeForCircle(circleId),
-  ]) {
-    for await (const { key } of _localDb.createReadStream(range)) {
-      await _localDb.del(key).catch(() => {})
-    }
-  }
-  for (const k of [..._seederTipAt.keys()]) if (k.startsWith(circleId + ':')) _seederTipAt.delete(k)
-  _seederCircles.delete(circleId)
-  mark('seeder:left', { circleId, mounted: !!entry, cleared, shared: plan.shared.length })
-}
-
-// Read every row under a seeder: prefix, mapped to the fields the leave plan needs.
-async function readSeederRows (prefix, pick) {
-  const out = []
-  for await (const { value } of _localDb.createReadStream({ gt: prefix, lt: prefix + '~' })) out.push(pick(value))
-  return out
-}
-
-// Seed-mode handler for a member's last-known core-key list. The blind seeder
-// can't read the encrypted view, so members push these keys here; we open each
-// core (no enc key — we replicate ciphertext, never decrypt) and serve its tip
-// to peers wanting offline last-known. Only for enrolled circles, persisted so
-// a restart re-opens them. Proposal 2026-06-04-lastseen-ephemeral slice 2b.
-async function handleSeederLastknownCores ({ circleId, cores }) {
-  const entry = _seederCircles.get(circleId)
-  if (!entry) return // not enrolled — ignore (channel is per-circle, belt-and-suspenders)
-  if (!entry.lastknownCores) entry.lastknownCores = new Map()
-  for (const { pubkey, coreKey } of cores) {
-    const existing = entry.lastknownCores.get(pubkey)
-    if (existing && b4a.toString(existing.key, 'hex') === coreKey) continue // already serving this exact core
-    await openSeederLastknownCore(entry, circleId, pubkey, coreKey)
-    await _localDb.put('seeder:lastknownCore:' + circleId + ':' + pubkey, {
-      circleId, pubkey, coreKey, addedAt: Date.now(),
-    }).catch((e) => console.warn('[bare] seeder lastknown persist failed', e?.message))
-  }
-}
-
-// Open one peer last-known core blind and keep its tip downloaded + bounded.
-async function openSeederLastknownCore (entry, circleId, pubkey, coreKey) {
-  if (!entry.lastknownCores) entry.lastknownCores = new Map()
-  const prev = entry.lastknownCores.get(pubkey)
-  if (prev) { try { await prev.close() } catch {} } // key changed: drop the old one
-  const core = openPeerCore(_store, coreKey, null)
-  await core.ready()
-  entry.lastknownCores.set(pubkey, core)
-  // Follow the member's appends: download each new tip, then clear the prior
-  // blocks so the seeder's copy stays O(1) (mirrors the member's appendFix).
-  const onAppend = () => { refreshSeederLastknownTip(core, circleId, pubkey).catch(() => {}) }
-  core.on('append', onAppend)
-  refreshSeederLastknownTip(core, circleId, pubkey).catch(() => {})
-  mark('seeder:lastknown-opened', { circleId, pubkey: pubkey.slice(0, 8), coreKey: coreKey.slice(0, 8) })
-}
-
-// Download a seeder-held last-known core's tip block, then clear earlier blocks
-// so storage stays bounded to the latest fix (we never decrypt — the seeder
-// only stores + serves ciphertext). Best-effort throughout.
-// `${circleId}:${pubkey}` -> when this seeder last stored that member's newest
-// last-known block. In memory only: after a restart the dashboard still shows
-// whether the block is held, just not when it arrived.
-const _seederTipAt = new Map()
-
-// Coverage for one mounted circle, for the dashboard (seeder:enrolled:list).
-async function seederCoverage (circleId) {
-  const entry = _seederCircles.get(circleId)
-  if (!entry) return null
-  const members = []
-  for (const [pubkey, core] of entry.lastknownCores ?? []) {
-    const length = core.length
-    let tipHeld = false
-    try { tipHeld = length > 0 && await core.has(length - 1) } catch {}
-    members.push({ pubkey, length, tipHeld, tipAt: _seederTipAt.get(circleId + ':' + pubkey) ?? null })
-  }
-  const writers = []
-  if (entry.core) writers.push({ length: entry.core.length, contiguousLength: entry.core.contiguousLength })
-  for (const core of entry.writerCores?.values() ?? []) writers.push({ length: core.length, contiguousLength: core.contiguousLength })
-  return summarizeSeederCoverage({ members, writers })
-}
-
-async function refreshSeederLastknownTip (core, circleId, pubkey) {
-  await core.ready()
-  try { await core.update({ wait: false }) } catch {}
-  if (core.length === 0) return
-  let tipBlock = null
-  try {
-    tipBlock = await core.get(core.length - 1, { wait: true, timeout: PEER_TIP_FETCH_TIMEOUT_MS })
-  } catch { return } // tip not served yet; the 'append'/next push retries
-  if (tipBlock) _seederTipAt.set(circleId + ':' + pubkey, Date.now())
-  // One-shot observability: the seeder replicated a member's (encrypted) tip,
-  // so it can now serve offline last-known (proposal 2026-06-04 slice 2b).
-  const coreKeyHex = b4a.toString(core.key, 'hex')
-  // Blindness canary (2026-07-24). This seeder is supposed to be unable to read
-  // what it mirrors. If the tip parses as JSON it was never encrypted, and that
-  // promise is broken for this member - which went unnoticed for five weeks.
-  // Warn only: peers recover these positions from us (PR #176), and the block
-  // is replaced automatically by the clear below once the member heals.
-  const verdict = blindnessVerdict({
-    block: tipBlock,
-    alreadyWarned: _seederBlindnessWarned.has(coreKeyHex),
-    toString: (b) => b4a.toString(b),
-  })
-  if (verdict.warn) {
-    _seederBlindnessWarned.add(coreKeyHex)
-    mark('seeder:blindness-broken', {
-      circleId,
-      pubkey: (pubkey || '').slice(0, 8),
-      core: coreKeyHex.slice(0, 8),
-      detail: 'member is publishing last-known positions UNENCRYPTED; this seeder can read them',
-    })
-    console.warn('[seeder] BLINDNESS BROKEN: circle ' + String(circleId).slice(0, 8) +
-      ' member ' + (pubkey || '').slice(0, 8) +
-      ' is publishing last-known positions unencrypted. Their app needs the 2026-07-24 fix; this seeder can read their location.')
-  } else if (!verdict.readable && _seederBlindnessWarned.has(coreKeyHex)) {
-    // Healed: the member now writes ciphertext, and the clear below drops the
-    // last readable copy we were holding.
-    _seederBlindnessWarned.delete(coreKeyHex)
-    mark('seeder:blindness-restored', { circleId, pubkey: (pubkey || '').slice(0, 8) })
-  }
-  if (!_seederLastknownTipMarked.has(coreKeyHex)) {
-    _seederLastknownTipMarked.add(coreKeyHex)
-    mark('seeder:lastknown-tip', { circleId, pubkey: (pubkey || '').slice(0, 8), length: core.length })
-  }
-  if (core.length > 1) { try { await core.clear(0, core.length - 1) } catch {} }
-}
-
-// Seed-mode handler for a member's writer-core-key list. The blind seeder can't
-// enumerate the circle's writers from the encrypted view, so members push the
-// per-member writer-core keys here; we open each blind (no enc key — ciphertext
-// only) and download its full history so the seeder mirrors every member's
-// contributions, not just the founder's bootstrap. Only for enrolled circles,
-// persisted so a restart re-opens them. Proposal 2026-05-19 slice 3d.
-async function handleSeederWriterCores ({ circleId, cores }) {
-  const entry = _seederCircles.get(circleId)
-  if (!entry) return // not enrolled — ignore (channel is per-circle, belt-and-suspenders)
-  if (!entry.writerCores) entry.writerCores = new Map()
-  for (const { pubkey, coreKey } of cores) {
-    // The founder's writer core IS the bootstrap, already open + downloading
-    // in mountSeederCircle; skip the redundant second open.
-    if (entry.core && b4a.toString(entry.core.key, 'hex') === coreKey) continue
-    if (entry.writerCores.has(coreKey)) continue // already mirroring this exact core
-    await openSeederWriterCore(entry, circleId, pubkey, coreKey)
-    await _localDb.put('seeder:writerCore:' + circleId + ':' + coreKey, {
-      circleId, pubkey, coreKey, addedAt: Date.now(),
-    }).catch((e) => console.warn('[bare] seeder writer-core persist failed', e?.message))
-  }
-}
-
-// Open one member writer core blind and background-download its full history,
-// mirroring the bootstrap-core treatment in mountSeederCircle. Unlike a
-// last-known core (tip-only), a writer core carries the member's whole signed
-// op log, so we keep all of it for the seeder to serve. Not TTL-pruned in this
-// slice — see the retention note in proposal 2026-05-19 slice 3d completion.
-async function openSeederWriterCore (entry, circleId, pubkey, coreKey) {
-  if (!entry.writerCores) entry.writerCores = new Map()
-  if (entry.writerCores.has(coreKey)) return
-  const core = openPeerCore(_store, coreKey, null)
-  await core.ready()
-  entry.writerCores.set(coreKey, core)
-  // Track per-block receive time so the writer-core retention sweep can
-  // drop blocks older than the circle's pruneOlderThan (storage audit
-  // 2026-06-22). Mirrors the bootstrap core's onDownload in
-  // mountSeederCircle; track-forward only (already-downloaded blocks
-  // don't re-emit 'download'). receivedAt is when THIS seeder stored the
-  // block, the only thing measurable without the encryption key.
-  const onDownload = (index) => {
-    recordWriterBlockReceived(_localDb, circleId, coreKey, index, Date.now()).catch((e) => {
-      console.warn('[bare] seeder writer block-track failed', circleId, coreKey.slice(0, 8), index, e?.message)
-    })
-  }
-  core.on('download', onDownload)
-  if (!entry.writerOnDownload) entry.writerOnDownload = new Map()
-  entry.writerOnDownload.set(coreKey, onDownload)
-  core.download({ start: 0, end: -1, linear: false })
-  mark('seeder:writer-opened', { circleId, pubkey: (pubkey || '').slice(0, 8), coreKey: coreKey.slice(0, 8), length: core.length })
-}
-
-// Open pair channels for a newly-added circle on every currently-live
-// swarm connection (joiner-initiated path). The owner side does NOT
-// call this from circle:create — instead the owner relies on the
-// protomux pair() callback registered at conn-open time to lazily
-// match an incoming open from the joiner. See registerPairNotify
-// below. Calling this on the joiner side creates the channel on the
-// joiner's mux and sends an OPEN frame; the owner's pair() notify
-// catches it and creates the matching channel, letting the handshake
-// complete.
-// Proposal 2026-05-18-pair-channel-on-circle-add.
-// Open the per-circle Protomux channels (pair + seeder-admission) for a
+// Open the per-circle Protomux channels (pair + live) for a
 // circle on every live connection. Needed when a circle is mounted after
 // connections already exist — Hyperswarm reuses one connection per peer
 // pair, so a new topic join emits no fresh `connection` event and the
 // onSwarmConnection per-circle setup never runs for it. Proposal
-// 2026-05-18 (pair) + amendment 2026-05-20 (admission, for auto-follow).
-// Member-role seeder-admission channel setup + registration. Stores the
-// channel's revoke-sender in _memberAdmissionChannels keyed by
-// (conn, circleId) so circle:seeder:revoke can push a notice to a live
-// seeder at once. Proposal 2026-05-21-seeder-revocation-signal amendment.
-async function setupMemberAdmissionChannel (conn, circleId, base) {
-  const pubkeyHex = _connPubkey.get(conn)
-  // Our current verdict on this peer-as-seeder, pushed on channel open so the
-  // seeder's revoked flag converges to ours even if a live signal was missed
-  // (proposal 2026-06-11-seeder-readmit). A seeder row is either revoked or
-  // admitted; no row means not a known seeder, so send nothing (it announces
-  // and gets auto-admitted fresh).
-  let revokedNotice = null
-  let admittedNotice = null
-  if (pubkeyHex) {
-    try {
-      const row = (await base.view.get('seeder:' + pubkeyHex))?.value ?? null
-      revokedNotice = revocationNoticeFor(circleId, row)
-      // Carry the row's updatedAt so the seed can order this admit against the
-      // revoked notices other members push (proposal 2026-06-11-seeder-readmit).
-      if (row && row.revoked !== true) {
-        admittedNotice = { circleId, updatedAt: typeof row.updatedAt === 'number' ? row.updatedAt : null }
-      }
-    } catch {}
-  }
-  const result = setupSeederAdmissionChannel({
-    conn,
-    role: 'member',
-    circleId,
-    // base.key is this circle's bootstrap; the channel id binds to it so a
-    // mislabeled circleId can't cross-pair (2026-06-11-circleid-channel-binding).
-    bootstrap: b4a.toString(base.key, 'hex'),
-    onAnnounce: (msg) => handleSeederAnnounce(circleId, base, msg, conn),
-    // The seeder operator left this circle (proposal 2026-06-17-seeder-leave
-    // -propagation): write the `left` tombstone so it vanishes from our list.
-    onLeft: () => handleSeederLeaveNotice(circleId, base, conn),
-    revokedNotice,
-    admittedNotice,
-    mark,
-  })
-  if (!result || typeof result.sendRevoked !== 'function') return
-  trackCircleChannel(circleId, result.channel)
-  if (!pubkeyHex) return
-  let perConn = _memberAdmissionChannels.get(conn)
-  if (!perConn) {
-    perConn = new Map()
-    _memberAdmissionChannels.set(conn, perConn)
-  }
-  // isSeeder flips true once this peer's announce arrives (handleSeederAnnounce);
-  // last-known + writer core keys are pushed only to confirmed seeders.
-  perConn.set(circleId, { pubkeyHex, isSeeder: false, sendRevoked: result.sendRevoked, sendAdmitted: result.sendAdmitted, sendLastknownCores: result.sendLastknownCores, sendWriterCores: result.sendWriterCores })
-}
-
-// Push a revocation notice to any live connection to `pubkey` for this
-// circle. Best-effort: if the seeder is not currently connected, the
-// connect-time send (revokedNotice on channel open) covers the next
-// connection. Proposal 2026-05-21 amendment.
-function notifySeederRevoked (circleId, pubkey, revokedAt) {
-  let sent = 0
-  for (const perConn of _memberAdmissionChannels.values()) {
-    const entry = perConn.get(circleId)
-    if (entry && entry.pubkeyHex === pubkey && entry.sendRevoked(revokedAt)) sent++
-  }
-  if (sent > 0) {
-    mark('seeder:revoke-notice-pushed', { circleId, pubkey: pubkey.slice(0, 8), sent })
-  }
-}
-
-// Push an explicit re-admission notice to any live connection to `pubkey` for
-// this circle (proposal 2026-06-11-seeder-readmit). The seed clears its revoked
-// flag on receipt; the connect-time admittedNotice on channel open covers a
-// seeder that isn't connected at re-admit time. Best-effort, mirrors
-// notifySeederRevoked.
-function notifySeederAdmitted (circleId, pubkey, updatedAt) {
-  let sent = 0
-  for (const perConn of _memberAdmissionChannels.values()) {
-    const entry = perConn.get(circleId)
-    if (entry && entry.pubkeyHex === pubkey && typeof entry.sendAdmitted === 'function' && entry.sendAdmitted(updatedAt)) sent++
-  }
-  if (sent > 0) {
-    mark('seeder:admit-notice-pushed', { circleId, pubkey: pubkey.slice(0, 8), sent })
-  }
-}
-
-// Re-attach corestore replication to a seeder's live connection(s) after a
-// re-admit (proposal 2026-06-11-seeder-readmit-resume-replication). A seeder
-// revoked from every circle had `_store.replicate(conn)` skipped at connect
-// time; re-admitting it must resume replication so blocks flow again and the
-// seeder's own download-triggered revocation-clear fires. Guarded by
-// _replicatingConns so a connection that already replicates is never
-// double-attached (the partially-revoked case).
-function resumeSeederReplication (pubkey) {
-  let resumed = 0
-  for (const conn of _activeConns) {
-    if (_connPubkey.get(conn) !== pubkey) continue
-    if (_replicatingConns.has(conn)) continue
-    try {
-      _store.replicate(conn)
-      _replicatingConns.add(conn)
-      resumed++
-    } catch (e) {
-      mark('seeder:replication-resume-failed', { pubkey: pubkey.slice(0, 8), err: e?.message ?? String(e) })
-    }
-  }
-  if (resumed > 0) mark('seeder:replication-resumed', { pubkey: pubkey.slice(0, 8), resumed })
-}
-
+// 2026-05-18.
 function openPairChannelsForCircle (circleId, base) {
   if (_moves.frozen(circleId)) return
   let opened = 0
@@ -6812,10 +5744,6 @@ function openPairChannelsForCircle (circleId, base) {
       mark,
     })
     if (ch) { opened++; trackCircleChannel(circleId, ch) }
-    // Member-role admission channel — without this a seeder that
-    // auto-enrolls (or is invited to) a circle created after the
-    // connection formed could never have its announce received.
-    setupMemberAdmissionChannel(conn, circleId, base).catch(() => {})
     // Ephemeral live-position channel (proposal 2026-06-04 phase 1).
     setupLiveChannelFor(conn, circleId)
   }
@@ -7329,117 +6257,6 @@ function cacheLastKnownTip (circleId, pubkey, tip) {
   }
 }
 
-// Collect the per-member last-known core keys known for a circle: our own self
-// core plus every peer's announced `lastknownCore:` row from the view (which we
-// can read but the blind seeder can't). Returned to the seeder over the
-// admission channel so it can replicate + serve them (slice 2b).
-async function collectLastknownCores (circleId) {
-  const out = []
-  const seen = new Set()
-  try {
-    const core = await ensureSelfLastKnownCore(circleId)
-    await core.ready()
-    const ourKey = b4a.toString(_identity.publicKey, 'hex')
-    out.push({ pubkey: ourKey, coreKey: b4a.toString(core.key, 'hex') })
-    seen.add(ourKey)
-  } catch (e) { console.warn('[bare] collectLastknownCores self failed', e?.message) }
-  const base = _circleBases.get(circleId)
-  if (base) {
-    try {
-      for await (const { key, value } of base.view.createReadStream({ gt: 'lastknownCore:', lt: 'lastknownCore:~' })) {
-        const pubkey = key.slice('lastknownCore:'.length)
-        if (seen.has(pubkey)) continue
-        if (!value || typeof value.coreKey !== 'string') continue
-        if (value.pubkey !== pubkey || !verifyValue(value)) continue
-        out.push({ pubkey, coreKey: value.coreKey })
-        seen.add(pubkey)
-      }
-    } catch (e) { console.warn('[bare] collectLastknownCores view failed', e?.message) }
-  }
-  return out
-}
-
-// Re-push the circle's last-known core keys to every connected, confirmed
-// seeder, but only when the set has changed since the last push (cheap
-// signature compare) so the 5s sweep isn't chatty. The first push to a freshly
-// confirmed seeder is driven by pushLastknownCoresToSeeder on its announce;
-// this covers peer cores discovered afterward (slice 2b).
-async function repushLastknownCoresToSeeders (circleId) {
-  if (_memberAdmissionChannels.size === 0) return
-  const cores = await collectLastknownCores(circleId)
-  if (cores.length === 0) return
-  const sig = cores.map((c) => c.pubkey + ':' + c.coreKey).sort().join('|')
-  if (_lastSentLastknownSig.get(circleId) === sig) return
-  let sent = 0
-  for (const perConn of _memberAdmissionChannels.values()) {
-    const entry = perConn.get(circleId)
-    if (entry?.isSeeder && entry.sendLastknownCores && entry.sendLastknownCores(cores)) sent++
-  }
-  if (sent > 0) _lastSentLastknownSig.set(circleId, sig)
-}
-
-// Push the circle's current last-known core keys to one just-confirmed seeder
-// (its admission entry). Used when a seeder's announce arrives so it gets the
-// keys immediately, independent of the per-circle delta dedup (slice 2b).
-async function pushLastknownCoresToSeeder (circleId, conn) {
-  const entry = conn ? _memberAdmissionChannels.get(conn)?.get(circleId) : null
-  if (!entry?.sendLastknownCores) return
-  const cores = await collectLastknownCores(circleId)
-  if (cores.length > 0) entry.sendLastknownCores(cores)
-}
-
-// Collect the circle's writer core keys from the live Autobase. Writers are
-// identified by core key in this system (addWriter ops carry the writer key,
-// not an identity pubkey), and the seeder keys its writerCores map by coreKey
-// and uses pubkey only for its log line — so we pass the coreKey for both
-// fields of the { pubkey, coreKey } wire shape. The founder's bootstrap core is
-// included and de-duped seeder-side (it's already open there). Proposal
-// 2026-05-19 slice 3d.
-function collectCircleWriters (circleId) {
-  const base = _circleBases.get(circleId)
-  if (!base) return []
-  const out = []
-  const seen = new Set()
-  const writers = base.activeWriters ? [...base.activeWriters] : []
-  for (const w of writers) {
-    if (!w?.core?.key) continue
-    const coreKey = b4a.toString(w.core.key, 'hex')
-    if (seen.has(coreKey)) continue
-    seen.add(coreKey)
-    out.push({ pubkey: coreKey, coreKey })
-  }
-  return out
-}
-
-// Re-push the circle's writer core keys to every connected, confirmed seeder,
-// but only when the set has changed since the last push (cheap signature
-// compare) so the 5s sweep isn't chatty. This is also the trigger that picks up
-// a newly-added writer: the next sweep after the addWriter op linearizes sees a
-// larger activeWriters set and pushes it. Proposal 2026-05-19 slice 3d.
-function repushWriterCoresToSeeders (circleId) {
-  if (_memberAdmissionChannels.size === 0) return
-  const cores = collectCircleWriters(circleId)
-  if (cores.length === 0) return
-  const sig = cores.map((c) => c.coreKey).sort().join('|')
-  if (_lastSentWriterSig.get(circleId) === sig) return
-  let sent = 0
-  for (const perConn of _memberAdmissionChannels.values()) {
-    const entry = perConn.get(circleId)
-    if (entry?.isSeeder && entry.sendWriterCores && entry.sendWriterCores(cores)) sent++
-  }
-  if (sent > 0) _lastSentWriterSig.set(circleId, sig)
-}
-
-// Push the circle's current writer core keys to one just-confirmed seeder, so it
-// starts mirroring every member's core immediately on announce, independent of
-// the per-circle delta dedup. Proposal 2026-05-19 slice 3d.
-function pushWriterCoresToSeeder (circleId, conn) {
-  const entry = conn ? _memberAdmissionChannels.get(conn)?.get(circleId) : null
-  if (!entry?.sendWriterCores) return
-  const cores = collectCircleWriters(circleId)
-  if (cores.length > 0) entry.sendWriterCores(cores)
-}
-
 // Currently-visible member identity pubkeys for a circle (left/removed/hidden filtered
 // out, same rule as snapshotCircle). Lean — only the pubkeys, for the cutover
 // check. Proposal 2026-06-04 slice 3.
@@ -7566,78 +6383,6 @@ function registerPairNotify (conn) {
   })
 }
 
-// Collect a seed invite for every encrypted circle this device is in.
-// Shared by circle:invite:seed:all (the manual bundle mint) and the
-// seeder-sync channel's getBundle (auto-follow push). Legacy unencrypted
-// circles are skipped + counted. Proposal amendments 2026-05-19/-05-20.
-async function collectSeedInvites () {
-  const inviterPublicKey = b4a.toString(_identity.publicKey, 'hex')
-  const entries = []
-  let skipped = 0
-  for await (const { value } of _localDb.createReadStream({
-    gt: 'circles:joined:',
-    lt: 'circles:joined:~',
-  })) {
-    if (!value || !value.circleId || value.movedTo) continue
-    if (!value.encryptionKey) { skipped++; continue }
-    const { circleId, name, circleKey, bootstrap } = value
-    let viewRow = null
-    const base = _circleBases.get(circleId)
-    if (base) { try { viewRow = await base.view.get('circle') } catch (e) { /* view not ready */ } }
-    // Defense-in-depth (bugfix 2026-06-19): never emit a seed invite whose
-    // circleId disagrees with the founder-written circle.id in our own
-    // (decryptable) view. Such a record is a franken (one circle's id glued onto
-    // another's bootstrap) and would enroll a phantom duplicate on the blind
-    // seeder, which cannot self-validate the binding. Skip it. Only fires on a
-    // positive mismatch — an un-replicated view (id undefined) is not blocked.
-    if (inviteCircleIdMismatch(circleId, viewRow?.value)) {
-      console.warn('[bare] skip seed invite: circleId mismatch', circleId.slice(0, 8))
-      continue
-    }
-    // Prefer the live view name (what the app shows + what tracks renames) over
-    // the circles:joined cache, which freezes at join-time on non-renamer
-    // devices and otherwise leaks a stale / duplicated name into the seed
-    // invite. Falls back to the cache when the view hasn't replicated yet.
-    const inviteName = resolveCircleName(name, viewRow)
-    const invite = buildSeedInvite({ circleId, name: inviteName, circleKey, bootstrap, inviterPublicKey })
-    entries.push({ circleId, name: inviteName, invite })
-  }
-  return { entries, skipped }
-}
-
-// Is this pubkey a followed seeder (auto-enroll new circles into it)?
-// Proposal amendment 2026-05-20 (blind-seeder auto-follow).
-async function isFollowedSeeder (pubkeyHex) {
-  if (typeof pubkeyHex !== 'string' || pubkeyHex.length !== 64) return false
-  const row = await _localDb.get('seederfollow:' + pubkeyHex).catch(() => null)
-  return !!row?.value
-}
-
-// Re-push the seed bundle over every open member-side sync channel. Each
-// channel's getBundle re-checks followed-status at send time, so this
-// both feeds new circles to existing followed seeders and starts feeding
-// a seeder the moment its follow toggle is flipped on.
-async function repushFollowedSeeders () {
-  for (const entry of _memberSyncChannels) {
-    try { await entry.resend() } catch {}
-  }
-}
-
-// Seed-mode trust gate: is this pubkey the inviter of a circle this
-// seeder is already enrolled in? Only such members may auto-push more
-// circles over the sync channel, so a random peer can't spam the seeder
-// into enrolling. Proposal amendment 2026-05-20 (blind-seeder auto-follow).
-async function isKnownInviter (pubkeyHex) {
-  if (typeof pubkeyHex !== 'string' || pubkeyHex.length === 0) return false
-  for await (const { value } of _localDb.createReadStream({
-    gt: 'seeder:enrolled:',
-    lt: 'seeder:enrolled:~',
-  })) {
-    if (value?.inviter === pubkeyHex) return true
-  }
-  return false
-}
-
 // ── PeerLoom Seeder (proposals/2026-10-13-peerloom-seeder.md) ────────────────
 // The shared seeder for every PeerLoom app. A member pairs this device with one
 // from the link its dashboard shows, then adds it to circles with a signed
@@ -7650,7 +6395,7 @@ async function isKnownInviter (pubkeyHex) {
 // the identity: pairing runs on a short-lived swarm, which must not announce
 // the main swarm's key, and the seeder need not learn the identity members see.
 const PLS_LOCAL = 'plSeeder:'
-const PLS_PROMPT_DISMISSED = 'plSeederPromptDismissed'
+const PLS_PROMPT_DISMISSED = 'oldSeederNoteDismissed'
 const PLS_SWEEP_MS = 5000
 // blind-peering drops its connection to a seeder a few seconds after it last
 // uploaded something, so a member that stays open learns nothing more from it.
@@ -7963,407 +6708,6 @@ async function plsForget (seederKey) {
   return { ok: true, kept }
 }
 
-// Write a signed seeder:{pubkey} admission row. Extracted from the
-// circle:seeder:approve IPC so the auto-approve path (followed seeders)
-// can reuse it. Proposal 2026-05-19 slice 3d + 2026-05-20 amendment.
-async function approveSeederRow (circleId, pubkey, label) {
-  const base = _circleBases.get(circleId)
-  if (!base) throw new Error('unknown circle: ' + circleId)
-  if (!base.writable) throw new Error('not yet a writer for this circle')
-  const existingNode = await base.view.get('seeder:' + pubkey).catch(() => null)
-  const existing = existingNode?.value ?? null
-  const adminPubkeyHex = b4a.toString(_identity.publicKey, 'hex')
-  const unsigned = buildSeederAdmission({
-    seederPubkey: pubkey,
-    adminPubkeyHex,
-    label,
-    existing,
-    now: Date.now(),
-  })
-  if (!unsigned) throw new Error('cannot build admission row from given input')
-  const signed = signValue(unsigned, _identity.secretKey)
-  await base.append({ type: 'put', key: 'seeder:' + pubkey, value: signed })
-  // updatedAt is the row's LWW clock; returned so circle:seeder:approve can
-  // stamp the re-admit notice it pushes to the seeder (2026-06-11-seeder-readmit).
-  return { ok: true, circleId, pubkey, reAdmit: existing !== null, updatedAt: unsigned.updatedAt }
-}
-
-// Member-side handler for a seeder's admission announce. A first-time
-// announce (no seeder:{pubkey} row yet) is auto-admitted — the approval
-// prompt was dropped (proposal amendment 2026-05-20): a blind seeder
-// carries no encryption key, the row stays visible to every member, and
-// revoke is one-tap, so a human consent gate added friction without
-// payoff.
-//
-// Revocation is durable (proposal 2026-05-21-seeder-revocation-signal
-// amendment, revises 2026-05-20): an announce from an *already-revoked*
-// seeder is NOT a re-admission request. Re-admission is an explicit
-// Settings action (circle:seeder:approve). Such an announce only means
-// the seeder reconnected or mounted the circle late, so we re-send the
-// revocation notice — this both keeps the revoke in force and closes the
-// race where the seeder mounted the circle after we connected and so
-// missed the connect-time notice.
-async function handleSeederAnnounce (circleId, base, { pubkey, label, version }, conn) {
-  // Record the seeder's reported build version regardless of admission state
-  // (proposal 2026-06-05-seeder-update slice 1). Advisory + in-memory; surfaced
-  // by circle:seeders:list for the app's "update available" flag.
-  if (typeof pubkey === 'string') {
-    if (typeof version === 'string' && version.length > 0) _seederVersions.set(pubkey, version)
-    else if (!_seederVersions.has(pubkey)) _seederVersions.set(pubkey, null)
-    // An announce is proof this seeder actually holds this circle, so stamp the
-    // contact before any admission branching - a revoked or already-admitted
-    // seeder is still a seeder we just heard from.
-    recordSeederContact(circleId, pubkey)
-  }
-  const existingNode = await base.view.get('seeder:' + pubkey).catch(() => null)
-  const existing = existingNode?.value ?? null
-  // Already admitted (live, i.e. neither revoked nor left): nothing to admit,
-  // but this announce confirms the peer is a live seeder, so hand it our
-  // last-known core keys.
-  if (existing && existing.revoked !== true && existing.left !== true) {
-    mark('admission:dedup', { circleId, seeder: pubkey.slice(0, 8) })
-    // Propagate an operator nickname change (proposal 2026-07-15-seeder-nickname):
-    // if the seeder now announces a different name, rewrite the shared row so
-    // every member converges on it. Only on an actual change + when writable.
-    const nn = sanitizeSeederNickname(label)
-    const cur = typeof existing.label === 'string' ? existing.label : null
-    if (nn !== cur && base.writable) {
-      try {
-        await approveSeederRow(circleId, pubkey, nn) // null clears back to hex
-        mark('seeder:nickname-updated', { circleId, seeder: pubkey.slice(0, 8) })
-      } catch (e) {
-        mark('seeder:nickname-update-failed', { circleId, err: e?.message ?? String(e) })
-      }
-    }
-    markConnSeederAndPush(circleId, conn)
-    return
-  }
-  // Already revoked: keep the revocation, re-send the notice, do not admit.
-  // Revoke is a member trust decision (durable); re-admission is an explicit
-  // Settings action, never a side effect of the seeder reconnecting.
-  if (existing && existing.revoked === true) {
-    mark('admission:announce-from-revoked', { circleId, seeder: pubkey.slice(0, 8) })
-    const entry = conn ? _memberAdmissionChannels.get(conn)?.get(circleId) : null
-    if (entry) {
-      entry.sendRevoked(typeof existing.revokedAt === 'number' ? existing.revokedAt : null)
-    }
-    return
-  }
-  // No row yet — first admission — OR a `left` tombstone whose seeder is now
-  // announcing again. Unlike `revoked`, `left` is not a member trust decision
-  // (the seeder voluntarily left, or a member tidied a dead entry), so an
-  // announce means it's back: auto-(re)admit resurrects it. buildSeederAdmission
-  // preserves the original addedBy/addedAt and drops the `left` field, and LWW
-  // (fresh updatedAt > leftAt) lets the admit out-date the tombstone.
-  // Frictionless auto-admit (proposal 2026-06-17-seeder-leave-propagation).
-  if (existing && existing.left === true) {
-    mark('admission:announce-from-left', { circleId, seeder: pubkey.slice(0, 8) })
-  }
-  if (!base.writable) {
-    mark('admission:not-writable', { circleId, seeder: pubkey.slice(0, 8) })
-    return
-  }
-  try {
-    await approveSeederRow(circleId, pubkey, sanitizeSeederNickname(label) ?? undefined)
-    mark('admission:auto-admitted', { circleId, seeder: pubkey.slice(0, 8) })
-    send({ event: 'seeder:admitted', data: { circleId, pubkey } })
-    markConnSeederAndPush(circleId, conn)
-  } catch (e) {
-    mark('admission:auto-admit-failed', { circleId, err: e?.message ?? String(e) })
-  }
-}
-
-// Mark a connection's admission entry as a confirmed seeder and immediately
-// push the circle's last-known core keys to it (slice 2b).
-function markConnSeederAndPush (circleId, conn) {
-  const entry = conn ? _memberAdmissionChannels.get(conn)?.get(circleId) : null
-  if (!entry) return
-  entry.isSeeder = true
-  pushLastknownCoresToSeeder(circleId, conn).catch(() => {})
-  // Also hand the seeder every writer core key so it mirrors all members, not
-  // just the founder's bootstrap (slice 3d).
-  try { pushWriterCoresToSeeder(circleId, conn) } catch {}
-}
-
-// Member-side handler for a seeder's in-band "left" notice (proposal
-// 2026-06-17-seeder-leave-propagation). The seeder operator left this circle,
-// so write a `left` tombstone for its row — that hides it from the Seeders
-// list entirely (vs `revoked`, which lingers for re-admit). The seeder pubkey
-// is the connection's remote identity key; circleId is the trusted channel id.
-async function handleSeederLeaveNotice (circleId, base, conn) {
-  const pubkey = conn ? _connPubkey.get(conn) : null
-  if (typeof pubkey !== 'string' || pubkey.length !== 64) return
-  try {
-    if (await writeSeederGone(circleId, base, pubkey)) {
-      mark('seeder:left-noticed', { circleId, seeder: pubkey.slice(0, 8) })
-      send({ event: 'seeder:left', data: { circleId, pubkey } })
-    }
-  } catch (e) {
-    mark('seeder:left-notice-failed', { circleId, err: e?.message ?? String(e) })
-  }
-}
-
-// Append a member-signed `left` tombstone for a seeder row. Shared by the
-// in-band leave notice and the manual circle:seeder:remove IPC. Returns false
-// (no-op) when there is no row, it is already left, or we can't write. A row
-// that was `revoked` can still be turned into `left` (a revoked seeder the
-// user also wants gone from the list) — buildSeederGone drops the revoked
-// fields and the fresh updatedAt wins by LWW.
-async function writeSeederGone (circleId, base, pubkey) {
-  if (!base || !base.writable) return false
-  const existingNode = await base.view.get('seeder:' + pubkey).catch(() => null)
-  const existing = existingNode?.value ?? null
-  if (!existing || existing.left === true) return false
-  const byPubkeyHex = b4a.toString(_identity.publicKey, 'hex')
-  const unsigned = buildSeederGone({ existing, byPubkeyHex, now: Date.now() })
-  if (!unsigned) return false
-  const signed = signValue(unsigned, _identity.secretKey)
-  await base.append({ type: 'put', key: 'seeder:' + pubkey, value: signed })
-  return true
-}
-
-// Re-admit a seeder in every circle this phone can write to where its row
-// is revoked (the same steps as circle:seeder:approve).
-async function reAdmitRevokedSeeder (pubkey) {
-  for (const [circleId, base] of _circleBases) {
-    if (!base.writable) continue
-    const row = (await base.view.get('seeder:' + pubkey).catch(() => null))?.value
-    if (!row?.revoked) continue
-    try {
-      const result = await approveSeederRow(circleId, pubkey)
-      if (result?.reAdmit) {
-        notifySeederAdmitted(circleId, pubkey, result.updatedAt)
-        resumeSeederReplication(pubkey)
-      }
-      mark('seeder:pair:readmitted', { circleId: circleId.slice(0, 8), seeder: pubkey.slice(0, 8) })
-    } catch (e) {
-      mark('seeder:pair:readmit-failed', { circleId: circleId.slice(0, 8), err: e?.message ?? String(e) })
-    }
-  }
-}
-
-// Write seeder:{pubkey} admission rows for every followed seeder into a
-// circle's autobase. Called on circle:create so an auto-followed
-// seeder's admission lands immediately and locally — no dependence on a
-// cross-device announce handshake. Proposal amendment 2026-05-20.
-async function admitFollowedSeedersToCircle (circleId, base) {
-  if (!base?.writable) return
-  for await (const { value } of _localDb.createReadStream({
-    gt: 'seederfollow:',
-    lt: 'seederfollow:~',
-  })) {
-    const pubkey = value?.pubkey
-    if (typeof pubkey !== 'string' || pubkey.length !== 64) continue
-    try {
-      await approveSeederRow(circleId, pubkey)
-      mark('seeder:auto-admitted-followed', { circleId, seeder: pubkey.slice(0, 8) })
-    } catch (e) {
-      mark('seeder:auto-admit-failed', { circleId, err: e?.message ?? String(e) })
-    }
-  }
-}
-
-// Seed-mode swarm connection handler. Proposal 2026-05-19-blind-seeder-peers
-// slice 3d. Pipes corestore replication (so encrypted blocks flow) and opens
-// the admission Protomux channel for each enrolled circle whose topic is
-// reachable through this connection.
-// --- Seeder QR pairing (proposal 2026-06-22-seeder-qr-pairing) ---------------
-// Seeder shows a QR = a one-time rendezvous topic + its pubkey; the phone scans
-// it, joins the rendezvous, and pushes its seed bundle over a one-time
-// pearcircle/seeder-pair/1 channel. No copy-paste; works headless/remote.
-const SEEDER_PAIR_ENABLED = true                 // kill-switch (proposal §Rollback)
-const SEEDER_PAIR_TTL_MS = 5 * 60 * 1000         // seed-side rendezvous lifetime (decision 2)
-const SEEDER_PAIR_SCAN_TIMEOUT_MS = 60 * 1000    // phone-side give-up window
-let _pairSession = null   // seed mode: { rv, topic, topicHex, ttlTimer }
-let _pairScan = null      // member mode: { rv, topic, topicHex, seederKeyHex, timer, resolve }
-
-// Seed side: open the receive channel for an active pairing session on a conn.
-function setupSeederPairChannelFor (conn) {
-  if (!_pairSession) return
-  setupSeederPairChannel({
-    conn,
-    role: 'seed',
-    rv: _pairSession.rv,
-    // Progress beats for the dashboard (issue #179): "a phone is talking to me"
-    // and "I am adding its circles now". Best-effort - a dropped beat only costs
-    // the operator a nicer label, never the pairing itself.
-    onPeer: () => {
-      mark('seeder:pair:peer')
-      try { send({ event: 'seeder:pair:progress', data: { stage: 'connected' } }) } catch {}
-    },
-    onBundle: async ({ invites }) => {
-      const names = []
-      let enrolled = 0
-      try { send({ event: 'seeder:pair:progress', data: { stage: 'enrolling', count: invites.length } }) } catch {}
-      for (const invite of invites) {
-        try {
-          const r = await enrollSeedInvite({ invite, localDb: _localDb, mountCircle: mountSeederCircle })
-          if (r?.circleId) { enrolled++; if (!r.alreadyEnrolled) names.push(r.name || r.circleId.slice(0, 8)) }
-        } catch (e) { mark('seeder:pair:enroll-failed', { err: e?.message ?? String(e) }) }
-      }
-      mark('seeder:pair:enrolled', { enrolled })
-      try { send({ event: 'seeder:pair:result', data: { enrolled, names } }) } catch {}
-      if (enrolled > 0) closeSeederPairSession('paired') // one-shot: pairing done
-      return { enrolled, names }
-    },
-    mark,
-  })
-}
-
-// Seed side: mint a fresh rendezvous + join its topic; return the QR link.
-// Idempotent - re-opening returns the same live session's link.
-async function openSeederPairSession () {
-  if (!SEEDER_PAIR_ENABLED) return { error: 'pairing disabled' }
-  const seederHex = b4a.toString(_identity.publicKey, 'hex')
-  if (_pairSession) {
-    return { link: buildSeederPairLink({ rv: _pairSession.rv, seeder: seederHex }), ttlMs: SEEDER_PAIR_TTL_MS, reused: true }
-  }
-  const rv = generateRendezvousKey()
-  const topic = seederPairTopic(rv)
-  const topicHex = b4a.toString(topic, 'hex')
-  try { _swarm.join(topic, { server: true, client: true }) } catch (e) {
-    return { error: 'join failed: ' + (e?.message ?? String(e)) }
-  }
-  const ttlTimer = setTimeout(() => closeSeederPairSession('ttl'), SEEDER_PAIR_TTL_MS)
-  if (typeof ttlTimer.unref === 'function') ttlTimer.unref()
-  _pairSession = { rv, topic, topicHex, ttlTimer }
-  for (const conn of _seederActiveConns) setupSeederPairChannelFor(conn)
-  mark('seeder:pair:open', { ttlMs: SEEDER_PAIR_TTL_MS })
-  return { link: buildSeederPairLink({ rv, seeder: seederHex }), ttlMs: SEEDER_PAIR_TTL_MS }
-}
-
-function closeSeederPairSession (reason) {
-  if (!_pairSession) return
-  const s = _pairSession; _pairSession = null
-  try { clearTimeout(s.ttlTimer) } catch {}
-  try { _swarm.leave(s.topic) } catch {}
-  mark('seeder:pair:closed', { reason })
-}
-
-// Member side: finish a scan (success or timeout), leave the rendezvous, resolve.
-function finishPairScan (result) {
-  if (!_pairScan) return
-  const s = _pairScan; _pairScan = null
-  try { clearTimeout(s.timer) } catch {}
-  try { _swarm.leave(s.topic) } catch {}
-  mark('seeder:pair:scan-finished', { ok: !!result.ok })
-  try { s.resolve(result) } catch {}
-}
-
-// Member side: on a rendezvous connection, push the bundle ONLY if the
-// authenticated remote pubkey equals the scanned seeder pubkey (the security
-// anchor - circle secrets never go to an impostor who merely knows the topic).
-function maybeSetupPairScanChannel (conn, remotePubkeyHex) {
-  const session = _pairScan
-  if (!session) return
-  if (remotePubkeyHex !== session.seederKeyHex) {
-    mark('seeder:pair:wrong-peer', { got: (remotePubkeyHex || '?').slice(0, 8), want: session.seederKeyHex.slice(0, 8) })
-    return
-  }
-  setupSeederPairChannel({
-    conn,
-    role: 'member',
-    rv: session.rv,
-    getBundle: async () => {
-      const { entries } = await collectSeedInvites()
-      return entries.map((e) => e.invite)
-    },
-    onAck: async ({ enrolled, names }) => {
-      // Follow the seeder so all FUTURE circles auto-push over the normal
-      // circle-topic sync channels (no re-pairing). Same row shape as
-      // circle:seeder:follow:set.
-      try { await _localDb.put('seederfollow:' + session.seederKeyHex, { pubkey: session.seederKeyHex, since: Date.now() }) } catch {}
-      // Scanning its code again is a deliberate choice, like Re-admit: the
-      // list hides a seeder revoked from every circle, so this is the way back.
-      await reAdmitRevokedSeeder(session.seederKeyHex)
-      mark('seeder:pair:acked', { enrolled })
-      finishPairScan({ ok: true, enrolled, names, seeder: session.seederKeyHex })
-    },
-    mark,
-  })
-}
-
-function onSeederSwarmConnection (conn, info) {
-  try { _store.replicate(conn) } catch (e) {
-    console.warn('[bare] seeder replicate failed', e?.message)
-  }
-  // Track for post-mount admission-channel opening (auto-follow enrolls
-  // circles after a connection already exists).
-  _seederActiveConns.add(conn)
-  conn.once('close', () => {
-    _seederActiveConns.delete(conn)
-    _seederAdmissionChannels.delete(conn)
-  })
-  const remotePublicKey = info?.publicKey ? b4a.toString(info.publicKey, 'hex') : null
-  const seederPubkeyHex = b4a.toString(_identity.publicKey, 'hex')
-  // Figure out which enrolled circles this connection belongs to. info.topics
-  // is asymmetric (often empty on the announce side); fall back to "any
-  // enrolled circle" so the announce reaches the member regardless of which
-  // direction the connection went. Protomux unmatched channels are harmless.
-  const candidateCircleIds = []
-  if (info?.topics && info.topics.length > 0) {
-    for (const topicBuf of info.topics) {
-      const topicHex = b4a.toString(topicBuf, 'hex')
-      const cid = _topicToCircle.get(topicHex)
-      if (cid && _seederCircles.has(cid)) candidateCircleIds.push(cid)
-    }
-  } else {
-    for (const cid of _seederCircles.keys()) candidateCircleIds.push(cid)
-  }
-  for (const circleId of candidateCircleIds) {
-    const enrollment = _seederCircles.get(circleId)
-    const handle = setupSeederAdmissionChannel({
-      conn,
-      role: 'seed',
-      circleId,
-      bootstrap: enrollment?.bootstrap,
-      seederPubkey: seederPubkeyHex,
-      // Global operator nickname wins; fall back to any per-enrollment label
-      // (proposal 2026-07-15-seeder-nickname). Getter so a rename re-announces.
-      label: () => _seederNickname ?? enrollment?.label ?? null,
-      version: _seederVersion,
-      onRevoked: handleSeederRevocationNotice,
-      onAdmitted: handleSeederAdmittedNotice,
-      onLastknownCores: handleSeederLastknownCores,
-      onWriterCores: handleSeederWriterCores,
-      mark,
-    })
-    trackSeederAdmissionChannel(conn, circleId, handle)
-    if (remotePublicKey) {
-      mark('seeder:announce-channel-open', { circleId, remote: remotePublicKey.slice(0, 8) })
-    }
-  }
-
-  // Seeder-sync receiver (proposal amendment 2026-05-20, auto-follow). A
-  // followed member pushes its full seed bundle here; auto-enroll any
-  // circle not yet enrolled. Trust gate: only accept from a member that
-  // is the inviter of an existing enrollment, so a random peer can't
-  // spam this seeder into enrolling in arbitrary circles.
-  setupSeederSyncChannel({
-    conn,
-    role: 'seed',
-    onBundle: async ({ invites }) => {
-      if (!await isKnownInviter(remotePublicKey)) {
-        mark('seedersync:untrusted-push', { remote: (remotePublicKey || '?').slice(0, 8) })
-        return
-      }
-      for (const invite of invites) {
-        try {
-          const r = await enrollSeedInvite({ invite, localDb: _localDb, mountCircle: mountSeederCircle })
-          if (!r.alreadyEnrolled) mark('seedersync:auto-enrolled', { circleId: r.circleId })
-        } catch (e) {
-          mark('seedersync:enroll-failed', { err: e?.message ?? String(e) })
-        }
-      }
-    },
-    mark,
-  })
-
-  // One-time pairing receive channel, only while a pairing session is open
-  // (the seeder is on the rendezvous topic only then). Proposal 2026-06-22.
-  if (_pairSession) setupSeederPairChannelFor(conn)
-}
-
 // --- Stale-connection shedding (proposal 2026-06-01) ------------------------
 // Addresses the "location lag while moving" limitation (TODO Bugs): a moving
 // device's Hyperswarm socket dies on a network change without firing
@@ -8413,50 +6757,28 @@ function probeConnections (reason) {
 }
 // ----------------------------------------------------------------------------
 
+// The retired PearCircle Seeder gets nothing any more. Circles that had one
+// still list it as `seeder:{its key}`.
+async function isRetiredSeeder (pubkey) {
+  let listed = false
+  for (const base of [..._circleBases.values(), ..._oldBases.values()]) {
+    try {
+      if ((await memberState(base.people, pubkey)) === 'in' || (await watcherState(base.view, pubkey)) === 'in') return false
+      listed ||= !!(await base.view.get('seeder:' + pubkey))
+    } catch {}
+  }
+  return listed
+}
+
 async function onSwarmConnection (conn, info) {
   const remotePublicKey = b4a.toString(info.publicKey, 'hex')
-
-  // Seeder revocation enforcement (slice 3d + 2026-05-19 amendment).
-  // A seeder revoked in *every* circle it has a row in should stop
-  // receiving blocks — but we must NOT destroy the connection. The
-  // admission Protomux channel rides this same connection; destroying it
-  // permanently bricks re-admission (the seeder could never re-announce,
-  // making the proposal's "re-admit by writing a fresh row" impossible).
-  // So: skip corestore replication for a revoked-everywhere seeder, but
-  // keep the connection + admission channels alive. A seeder still
-  // admitted in some circle keeps replicating — it is blind, so a
-  // revoked circle's blocks are ciphertext to it (bandwidth cost only).
-  // seeder:{pubkey} rows for the remote peer, captured per circle during
-  // classification and reused below to emit revocation notices (proposal
-  // 2026-05-21) without a second autobase read.
-  const seederRowByCircle = new Map()
-  let replicate = true
-  try {
-    const cls = await classifySeederConnection({
-      remotePubkeyHex: remotePublicKey,
-      circleIds: Array.from(_circleBases.keys()),
-      getSeederRow: async (cid, pk) => {
-        const base = _circleBases.get(cid)
-        if (!base) return null
-        const node = await base.view.get('seeder:' + pk)
-        const row = node?.value ?? null
-        seederRowByCircle.set(cid, row)
-        return row
-      },
-    })
-    if (cls === 'revoked-everywhere') {
-      replicate = false
-      mark('peer-filter:revoked-seeder-no-replicate', { remote: remotePublicKey.slice(0, 8) })
-    }
-  } catch {}
+  const retired = await isRetiredSeeder(remotePublicKey)
   if (conn.destroyed) return
 
   // Pipe corestore replication first so cores can negotiate before we
   // emit peer:connected — UI typically calls circle:get right after that
-  // event and we want the view to be fresh. Skipped for a revoked-
-  // everywhere seeder; the admission channels below still get set up so
-  // the seeder can re-announce.
-  if (replicate) { _store.replicate(conn); _replicatingConns.add(conn) }
+  // event and we want the view to be fresh.
+  if (!retired) _store.replicate(conn)
   _activeConns.add(conn)
   _connPubkey.set(conn, remotePublicKey)
   // Drop this socket fast if it goes silent (proposal 2026-06-01).
@@ -8483,44 +6805,9 @@ async function onSwarmConnection (conn, info) {
       mark,
     })
     trackCircleChannel(circleId, ch)
-    // Seeder admission receiver. Proposal 2026-05-19 slice 3d. Unmatched
-    // channels (peer isn't a seeder) close harmlessly. The announce
-    // handler dedupes / auto-approves / emits seeder:announced.
-    //
-    // revokedNotice: if this circle has revoked the remote peer as a
-    // seeder, the channel pushes a content-blind revocation notice on
-    // open so the seeder's dashboard stops listing the circle (proposal
-    // 2026-05-21). Non-seeder peers have no seeder:{pubkey} row, so
-    // revocationNoticeFor returns null and nothing is sent.
-    setupMemberAdmissionChannel(conn, circleId, base).catch(() => {})
     // Ephemeral live-position channel (proposal 2026-06-04 phase 1).
     setupLiveChannelFor(conn, circleId)
   }
-
-  // Member-side seeder-sync channel (proposal amendment 2026-05-20,
-  // auto-follow). Set up on every connection — getBundle only emits the
-  // seed bundle when the remote is a followed seeder, so a channel to a
-  // plain member peer stays idle. Registered in _memberSyncChannels so
-  // circle:create / circle:join / the follow toggle can re-push.
-  const syncChannel = setupSeederSyncChannel({
-    conn,
-    role: 'member',
-    getBundle: async () => {
-      if (!await isFollowedSeeder(remotePublicKey)) return []
-      const { entries } = await collectSeedInvites()
-      return entries.map((e) => e.invite)
-    },
-    mark,
-  })
-  if (syncChannel) {
-    const entry = { resend: syncChannel.resend }
-    _memberSyncChannels.add(entry)
-    conn.once('close', () => _memberSyncChannels.delete(entry))
-  }
-
-  // Seeder-pairing: if a scan is in progress and this connection's authenticated
-  // remote is the scanned seeder, push the bundle. Proposal 2026-06-22.
-  if (_pairScan) maybeSetupPairScanChannel(conn, remotePublicKey)
 
   // Peer tracking: prefer info.topics, fall back to all circles we both
   // could be on. The fallback over-counts when the remote isn't actually
@@ -8550,8 +6837,6 @@ async function onSwarmConnection (conn, info) {
   }
   conn.on('close', () => {
     _activeConns.delete(conn)
-    _replicatingConns.delete(conn)
-    _memberAdmissionChannels.delete(conn)
     liveChannelDropConn(conn)
     _connPubkey.delete(conn)
     for (const circleId of matchedCircleIds) {
@@ -8847,26 +7132,13 @@ function scheduleDurabilityFlush () {
 }
 
 // Full-keyspace RocksDB compaction to reclaim dead SST left by overwritten
-// lastSeen and the trip / transition / seeder retention deletes (storage
+// lastSeen and the trip / transition retention deletes (storage
 // audit 2026-06-22). Far heavier than a flush, so: one compaction per
 // session delayed off the cold-start path, then a slow daily cadence. Never
-// per-write. Shared by member + seed mode (seed mode accrues the most dead
-// SST via retention clears).
+// per-write.
 const STORE_COMPACT_INTERVAL_MS = 24 * 60 * 60 * 1000
 const STORE_COMPACT_BOOT_DELAY_MS = 90 * 1000
 let _storeCompactTimer = null
-let _deviceFileHealed = false
-
-function deviceHealDisabled () {
-  // Bare has no `Bare.env`; its environment is the bare-env module (what
-  // bare-process's process.env wraps). Node has process.env.
-  let env = {}
-  try {
-    env = typeof Bare !== 'undefined' ? require('bare-env')
-      : (typeof process !== 'undefined' && process.env) ? process.env : {}
-  } catch (e) { env = {} }
-  return env.PEARCIRCLE_SEED_NO_DEVICE_HEAL === '1'
-}
 
 const compactStore = createStoreCompactor({
   getStore: () => _store,
@@ -8891,18 +7163,14 @@ function setAside (dir) {
   fs.renameSync(dir, to)
 }
 
-async function init ({ dataDir, mode, version, label, startOver } = {}, attempt = 0) {
+async function init ({ dataDir, mode, label, startOver } = {}, attempt = 0) {
   if (mode === 'watch') {
     _watchMode = true
     const l = normalizeWatcherLabel(label)
     if (l) _watchLabel = l
   }
-  if (typeof version === 'string' && version.length > 0) _seederVersion = version.slice(0, 64)
   if (_initialized) {
-    const pubkey = _seedMode
-      ? b4a.toString(_identity.publicKey, 'hex')
-      : b4a.toString(_identity.publicKey, 'hex')
-    send({ event: 'ready', data: { mode: _seedMode ? 'seed' : 'member', publicKey: pubkey } })
+    send({ event: 'ready', data: { mode: 'member', publicKey: b4a.toString(_identity.publicKey, 'hex') } })
     return
   }
   if (!dataDir || typeof dataDir !== 'string') {
@@ -8919,33 +7187,6 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
     _store = new Corestore(dataDir + '/pearcircle/store')
     await _store.ready()
   } catch (e) {
-    // Seed-mode self-heal (ported from PearCal PR #325). hypercore-storage's
-    // device-file guard refuses a store whose CORESTORE marker no longer
-    // matches the file's inode or birth time, which is what a host-side copy
-    // of the data folder produces: StartOS 0.4.0.1 clones every package volume
-    // into a btrfs subvolume on first boot and deletes the original, and this
-    // seeder crash-looped on the Start9 on 2026-08-28 until the marker was
-    // rewritten by hand. The seeder is blind and never writes a member's
-    // cores, only its own local bee, so a stale marker on the single surviving
-    // copy is a false alarm worth healing. MEMBER MODE IS DELIBERATELY NOT
-    // HEALED: a phone writes, and a copied data folder is exactly what the
-    // guard must catch there. Only the exact "was modified" case is healed;
-    // "was moved unsafely" and "different platform" still fail as before.
-    // PEARCIRCLE_SEED_NO_DEVICE_HEAL=1 disables it.
-    if (detectSeedMode({ mode }) && isDeviceFileModifiedError(e) && !deviceHealDisabled() && !_deviceFileHealed) {
-      _deviceFileHealed = true
-      // Close the failed instance first: device-file holds an fd lock on the
-      // marker and that lock conflicts in-process, so a retry against a
-      // half-open store can never succeed.
-      await _store.close().catch(() => {})
-      const fs = typeof Bare !== 'undefined' ? require('bare-fs') : require('fs')
-      const healed = healCorestoreDeviceFiles(fs, [dataDir + '/pearcircle/store'])
-      console.error('[seed] device-file guard tripped (' + e.message + '). The host copied our data folder;',
-        'this is what StartOS 0.4.0.1 does on first boot. Re-stamped', healed.length,
-        'CORESTORE marker(s) in place and retrying once:', JSON.stringify(healed.map((h) => h.file)))
-      mark('init:device-file-healed', { healed: healed.length })
-      if (healed.length > 0) return init({ dataDir, mode, version }, attempt)
-    }
     if (e?.message?.includes('lock') && attempt < 20) {
       await new Promise(r => setTimeout(r, 1000))
       return init({ dataDir, mode, startOver }, attempt + 1)
@@ -8962,13 +7203,13 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
 
   mark('init:store-ready')
 
-  // Install fault handlers before any circle/seeder core opens: the global
+  // Install fault handlers before any circle core opens: the global
   // conflict seatbelt + the per-core 'conflict' watcher (proposal
-  // 2026-06-27-fork-conflict-recovery). Covers both member and seed modes.
+  // 2026-06-27-fork-conflict-recovery).
   installFaultHandlers()
 
   // Start bounding the WAL as soon as the store is open, before the heavy
-  // Autobase mount. Runs in both member and seed modes (both share _store).
+  // Autobase mount.
   startStoreFlushTimer()
   // Schedule the periodic dead-SST reclaim (delayed boot pass + daily).
   startStoreCompactTimer()
@@ -8981,168 +7222,6 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
   // Circles whose erasing the app did not finish, before anything opens a log.
   for await (const { key, value } of _localDb.createReadStream({ gt: 'erase:', lt: 'erase:~' })) {
     await eraseLeftCircle(key.slice('erase:'.length), value)
-  }
-
-  // Seed-mode branch (proposal 2026-05-19-blind-seeder-peers slices 2 + 3c).
-  // Load (or generate) the seeder identity, stand up Hyperswarm wired to
-  // corestore replication, mount every persisted enrollment, and install
-  // the restricted handler map. No member-mode IPC surface, no Autobase
-  // instance — the seeder replicates encrypted blocks at the Hypercore
-  // protocol level without ever decrypting them.
-  if (detectSeedMode({ mode })) {
-    const seederIdentity = await loadOrCreateSeederIdentity(_localDb)
-    _identity = seederIdentity
-    _seedMode = true
-    mark('init:identity-ready', { fresh: seederIdentity.fresh, mode: 'seed' })
-
-    // Load the persisted operator nickname (proposal 2026-07-15-seeder-nickname)
-    // before the swarm comes up, so the first announce already carries it.
-    try {
-      const nnNode = await _localDb.get('seeder:nickname')
-      const nn = nnNode?.value?.nickname
-      _seederNickname = typeof nn === 'string' && nn.length > 0 ? nn : null
-    } catch {}
-
-    _swarm = new Hyperswarm({ keyPair: _identity })
-    _swarm.on('connection', onSeederSwarmConnection)
-    mark('init:swarm-created', { mode: 'seed' })
-
-    _activeHandlers = createSeederHandlers({
-      localDb: _localDb,
-      identity: seederIdentity,
-      version: _seederVersion,
-      mountCircle: mountSeederCircle,
-      leaveCircle: leaveSeederCircle,
-      // Sum byteLength across every mounted seeder core. Hypercore 11's
-      // contiguousByteLength is a stub that returns 0 (hypercore/index.js
-      // line 631), so we can't use it. byteLength is the AUTHORITY total
-      // — would normally over-report by including blocks not yet
-      // downloaded — but the open-ended core.download() in mountSeederCircle
-      // means the seeder proactively pulls everything, so authority and
-      // actual-downloaded converge within a short window.
-      getReplicatedBytes: () => {
-        let total = 0
-        for (const entry of _seederCircles.values()) {
-          if (entry?.core?.byteLength) total += entry.core.byteLength
-        }
-        return total
-      },
-      // On-demand retention sweep (launcher "Run sweep now"). Runs both the
-      // bootstrap-core and per-member writer-core sweeps so a just-changed
-      // retention policy applies immediately, without waiting for the 24h
-      // interval or a restart.
-      runRetentionSweeps: async () => ({
-        bootstrap: await runOneSeederRetentionSweep(),
-        writer: await runOneSeederWriterRetentionSweep(),
-      }),
-      // Seeder QR pairing (proposal 2026-06-22): open mints a rendezvous +
-      // returns the QR link; close tears the session down.
-      openPairSession: openSeederPairSession,
-      closePairSession: closeSeederPairSession,
-      // Operator nickname (proposal 2026-07-15-seeder-nickname). get returns the
-      // current value; set persists it, updates the in-memory copy, and
-      // re-announces to every live member so a rename propagates immediately.
-      getCoverage: seederCoverage,
-      getNickname: () => _seederNickname,
-      setNickname: async (nickname) => {
-        _seederNickname = typeof nickname === 'string' && nickname.length > 0 ? nickname : null
-        await _localDb.put('seeder:nickname', { nickname: _seederNickname, updatedAt: Date.now() })
-        reannounceSeederToAll()
-        return _seederNickname
-      },
-    })
-
-    // Mirror persisted seeder:revoked:* rows into the in-memory set so the
-    // per-block download hook can clear a revocation when replication
-    // resumes (proposal 2026-05-21 question 4). Loaded before the remount
-    // loop because mountSeederCircle starts core.download() right away.
-    const revokedAtBoot = await loadRevokedCircles(_localDb)
-    for (const [cid, row] of revokedAtBoot) {
-      _seederRevokedCircles.add(cid)
-      // Seed the LWW clock from the persisted revokedAt so a stale notice that
-      // arrives right after boot is ordered against the revoke we last applied,
-      // not treated as fresh (proposal 2026-06-11-seeder-readmit).
-      if (row && typeof row.revokedAt === 'number' && Number.isFinite(row.revokedAt)) {
-        _seederFlagTs.set(cid, row.revokedAt)
-      }
-    }
-    mark('seeder:revoked-loaded', { count: _seederRevokedCircles.size })
-
-    // Re-mount every persisted enrollment so a process restart picks up
-    // where the seeder left off.
-    let mountedCount = 0
-    for await (const { value } of _localDb.createReadStream({
-      gt: 'seeder:enrolled:',
-      lt: 'seeder:enrolled:~',
-    })) {
-      if (!value || !value.circleId || !value.bootstrap || !value.circleKey) continue
-      try {
-        await mountSeederCircle(value)
-        mountedCount++
-      } catch (e) {
-        console.warn('[bare] seeder remount failed', value.circleId, e?.message)
-      }
-    }
-    mark('init:circles-mounted', { mode: 'seed', count: mountedCount })
-
-    // Re-open each persisted per-member last-known core so a restart keeps
-    // serving offline last-known (proposal 2026-06-04-lastseen-ephemeral 2b).
-    // Only for circles that actually remounted; orphaned rows are skipped.
-    let lastknownReopened = 0
-    for await (const { value } of _localDb.createReadStream({
-      gt: 'seeder:lastknownCore:', lt: 'seeder:lastknownCore:~',
-    })) {
-      if (!value || !value.circleId || !value.pubkey || !value.coreKey) continue
-      const entry = _seederCircles.get(value.circleId)
-      if (!entry) continue
-      try {
-        await openSeederLastknownCore(entry, value.circleId, value.pubkey, value.coreKey)
-        lastknownReopened++
-      } catch (e) {
-        console.warn('[bare] seeder lastknown reopen failed', value.circleId, e?.message)
-      }
-    }
-    if (lastknownReopened > 0) mark('seeder:lastknown-reopened', { count: lastknownReopened })
-
-    // Re-open each persisted per-member writer core so a restart keeps mirroring
-    // every member's contributions, not just the bootstrap (proposal 2026-05-19
-    // slice 3d). Only for circles that actually remounted; orphans are skipped.
-    let writerReopened = 0
-    for await (const { value } of _localDb.createReadStream({
-      gt: 'seeder:writerCore:', lt: 'seeder:writerCore:~',
-    })) {
-      if (!value || !value.circleId || !value.coreKey) continue
-      const entry = _seederCircles.get(value.circleId)
-      if (!entry) continue
-      if (entry.core && b4a.toString(entry.core.key, 'hex') === value.coreKey) continue
-      try {
-        await openSeederWriterCore(entry, value.circleId, value.pubkey, value.coreKey)
-        writerReopened++
-      } catch (e) {
-        console.warn('[bare] seeder writer-core reopen failed', value.circleId, e?.message)
-      }
-    }
-    if (writerReopened > 0) mark('seeder:writer-reopened', { count: writerReopened })
-
-    // Schedule the retention sweep. Once on boot to claw back disk from
-    // anything that aged past the cutoff while the seeder was down, then
-    // on a 24h cadence. Fire-and-forget per the existing trip-prune
-    // pattern; pure helper handles all the I/O.
-    const SEEDER_RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000
-    runOneSeederRetentionSweep().then((r) => mark('seeder:retention:boot', r))
-      .catch((e) => console.warn('[bare] seeder retention boot failed', e?.message))
-    runOneSeederWriterRetentionSweep().then((r) => mark('seeder:writer-retention:boot', r))
-      .catch((e) => console.warn('[bare] seeder writer retention boot failed', e?.message))
-    setInterval(() => {
-      runOneSeederRetentionSweep().then((r) => mark('seeder:retention:interval', r))
-        .catch((e) => console.warn('[bare] seeder retention interval failed', e?.message))
-      runOneSeederWriterRetentionSweep().then((r) => mark('seeder:writer-retention:interval', r))
-        .catch((e) => console.warn('[bare] seeder writer retention interval failed', e?.message))
-    }, SEEDER_RETENTION_INTERVAL_MS)
-
-    _initialized = true
-    mark('init:done', { mode: 'seed' })
-    return
   }
 
   const stored = await _localDb.get('identity')
@@ -9171,8 +7250,7 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
   // relayThrough is a FUNCTION, not a static key, so the toggle is read live
   // per connect (no reconnect needed to apply it) and so we stay direct-FIRST:
   // Hyperswarm passes force=true only after this peer's direct punch already
-  // aborted. See src/lib/relay.js and the proposal for why the seeder swarm
-  // deliberately does NOT get this.
+  // aborted. See src/lib/relay.js.
   _swarm = new Hyperswarm({
     keyPair: _identity,
     relayThrough: (force, s) => relayThroughFor({
@@ -9366,17 +7444,13 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
       // view read; its inputs only move via apply or our own announce above.
       updateLastSeenCutover(circleId, base).catch(() => {})
       // Peer-dependent convergence work: a view scan + opening peer cores +
-      // background tip fetches, and pushes to connected seeders. All no-ops
+      // background tip fetches. All no-ops
       // without a live peer, so skip the whole block for circles with none
       // (storage/sync audit 2026-06-22). Re-runs as soon as a peer connects
       // (_circlePeers populated in onSwarmConnection); the read-path also kicks
       // refreshPeerLastKnown on every snapshot while the UI is open.
       if (_circlePeers.get(circleId)?.size > 0) {
         refreshPeerLastKnown(circleId).catch(() => {})
-        // Push any newly-known last-known core keys to connected seeders (2b).
-        repushLastknownCoresToSeeders(circleId).catch(() => {})
-        // Push any newly-added writer core keys to connected seeders (slice 3d).
-        try { repushWriterCoresToSeeders(circleId) } catch {}
       }
     }
   }, 5000)
@@ -9431,11 +7505,11 @@ async function init ({ dataDir, mode, version, label, startOver } = {}, attempt 
   // After circles are mounted so a settled trip can replicate.
   await hydrateTripCheckpoint()
 
-  // Seeder last-contact stamps, so the Seeders list can report real coverage
-  // from the first render instead of waiting for this session's first announce.
-  await hydrateSeederLastSeen()
+  // What earlier versions noted about the retired PearCircle Seeder.
+  for (const prefix of ['seederfollow:', 'seederseen:', 'plSeederPromptDismissed']) {
+    for await (const { key } of _localDb.createReadStream({ gte: prefix, lt: prefix + '~' })) await _localDb.del(key)
+  }
 
-  _activeHandlers = handlers
   _initialized = true
   mark('init:done', { circles: _circleBases.size })
   _moves.soon()
@@ -9520,20 +7594,9 @@ _ipcRead.on('data', async (chunk) => {
       continue
     }
 
-    const activeHandlers = _activeHandlers ?? handlers
-    const handler = activeHandlers[msg.method]
+    const handler = handlers[msg.method]
     if (!handler) {
-      // Distinguish "unknown" from "method exists in member mode but is
-      // not exposed in seed mode" so callers can detect mode mismatch
-      // without inspecting the worklet shape. The seeder handler map is
-      // strictly smaller than the member map; methods present in
-      // `handlers` but absent in seeder handlers fall here when the
-      // worklet booted in seed mode.
-      if (_seedMode && handlers[msg.method]) {
-        send({ id: msg.id, error: 'not-permitted-in-seed-mode' })
-      } else {
-        send({ id: msg.id, error: `unknown method: ${msg.method}` })
-      }
+      send({ id: msg.id, error: `unknown method: ${msg.method}` })
       continue
     }
     try {

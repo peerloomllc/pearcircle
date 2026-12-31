@@ -15,9 +15,7 @@ import {
   clusterKey,
   computeRingOffsets,
 } from '../lib/fanOut.js'
-import { isNewer as isSeederVersionNewer, latestSeederVersion } from '../lib/seederUpdateCheck.js'
 import { supersedeFailureMessage } from '../lib/supersedeApply.js'
-import { summarizeSeederCircles } from '../lib/seederContact.js'
 import { OnboardingFlow } from './components/OnboardingFlow.jsx'
 import { BackupSection, useBackupStatus, lastBackupAt, BACKUP_REMINDER_MS } from './components/BackupSection.jsx'
 import { Tour } from './components/Tour.jsx'
@@ -1737,7 +1735,7 @@ function InviteShareView ({ circleId, circleName, onClose }) {
 }
 
 // iOS-style sliding toggle switch. Fires a light haptic on flip. Used
-// for the seeder auto-follow control; reusable for any boolean setting.
+// for a seeder's circles; reusable for any boolean setting.
 function ToggleSwitch ({ label, on, onChange, disabled = false }) {
   return (
     <button
@@ -1769,9 +1767,6 @@ function ToggleSwitch ({ label, on, onChange, disabled = false }) {
   )
 }
 
-// Kept in step with SEEDER_PAIR_SCAN_TIMEOUT_MS in src/bare.js (60s).
-const SEEDER_PAIR_SCAN_SECONDS = 60
-
 // PeerLoom Seeder (proposals/2026-10-13-peerloom-seeder.md): the shared seeder
 // for every PeerLoom app. Pair by scanning or pasting the link its dashboard
 // shows; each circle then backs up to it. Only the circle owner, a co-owner or
@@ -1783,8 +1778,7 @@ async function plsCall (method, args) {
   return r
 }
 
-// The one seeder section: pair PeerLoom Seeder or an older PearCircle Seeder
-// with the same scan (the link says which), and list both.
+// What the code of the retired PearCircle Seeder starts with.
 const OLD_SEEDER_LINK = 'pear://pearcircle/seeder-pair'
 const linkBtnStyle = {
   padding: 0, background: 'transparent', border: 'none', cursor: 'pointer',
@@ -1794,7 +1788,6 @@ const linkBtnStyle = {
 function SeederSection ({ active = true }) {
   const [seeders, setSeeders] = useState([])
   const [pasting, setPasting] = useState(false)
-  const [oldReload, setOldReload] = useState(0)
   const [showPrompt, setShowPrompt] = useState(false)
   const [link, setLink] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1824,15 +1817,9 @@ function SeederSection ({ active = true }) {
     setBusy(true); setMsg(null)
     setModal({ busy: true, title: 'Pairing...', text: 'This can take up to a minute.' })
     try {
-      if (clean.startsWith(OLD_SEEDER_LINK)) {
-        const r = await pear.call('seeder:pair:scan', { link: clean })
-        if (!r?.ok) throw new Error(r?.error || 'Pairing failed')
-        setOldReload((n) => n + 1)
-        setMsg(`Paired. ${r.enrolled ?? 0} ${r.enrolled === 1 ? 'circle is' : 'circles are'} backing up to it.`)
-      } else {
-        const r = await plsCall('pls:pair', { link: clean })
-        setMsg(`Paired. ${r?.circles ?? 0} ${r?.circles === 1 ? 'circle is' : 'circles are'} backing up to it.`)
-      }
+      if (clean.startsWith(OLD_SEEDER_LINK)) throw new Error('This code is from the old PearCircle Seeder, which no longer works. Use PeerLoom Seeder instead.')
+      const r = await plsCall('pls:pair', { link: clean })
+      setMsg(`Paired. ${r?.circles ?? 0} ${r?.circles === 1 ? 'circle is' : 'circles are'} backing up to it.`)
       setLink('')
       setPasting(false)
       setModal(null)
@@ -1904,8 +1891,8 @@ function SeederSection ({ active = true }) {
       {showPrompt && (
         <div data-testid='pls-prompt' style={{ ...s.section }}>
           <p style={{ margin: 0, color: colors.text.primary, fontSize: typography.body.fontSize }}>
-            There is now PeerLoom Seeder: one seeder for all your PeerLoom apps. You can use it,
-            keep your PearCircle seeder, or both.
+            The old PearCircle Seeder no longer works with this version. PeerLoom Seeder replaces it
+            and serves all your PeerLoom apps.
           </p>
           <div style={{ display: 'flex', gap: spacing.sm, marginTop: spacing.sm }}>
             <button onClick={() => { dismissPrompt(); scan() }} style={{ ...s.primaryBtn, flex: 1 }}>Set up</button>
@@ -1965,321 +1952,7 @@ function SeederSection ({ active = true }) {
           ) })}
         </div>
       ))}
-      <OldSeederRows active={active} reload={oldReload} />
       {modal && <Popup key={modal.title} {...modal} />}
-    </div>
-  )
-}
-
-// Top-level seeder management. Proposal amendment 2026-05-19 (global
-// seeder setup): one section, not a per-circle thing. "Set up a seeder
-// device" mints seed invites for every encrypted circle at once (no
-// encryption key in any of them — that's the privacy boundary); the
-// list shows each admitted seeder device grouped across its circles.
-// Seeders paired the older way (the PearCircle Seeder app), listed in the
-// seeder section under PeerLoom Seeder's. Pairing them is the section's scan
-// button; this keeps their own controls (revoke, re-admit, auto-follow,
-// remove). `reload` changes after a pairing so the list refreshes at once.
-function OldSeederRows ({ active = true, reload = 0 }) {
-  const [seeders, setSeeders] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
-  const [confirmingRevoke, setConfirmingRevoke] = useState(null)
-  const [confirmingRemove, setConfirmingRemove] = useState(null)
-  const [pending, setPending] = useState(null)
-  // Latest published seeder release tag, fetched once from GitHub so we can flag
-  // out-of-date seeders (proposal 2026-06-05-seeder-update slice 2). The phone
-  // does the compare; the seeder wire stays unchanged (it only reports its own
-  // version). Best-effort: a fetch failure just means no "update available" hint.
-  const [latestVersion, setLatestVersion] = useState(null)
-
-  const refresh = useCallback(async () => {
-    try {
-      const r = await pear.call('seeders:listAll')
-      setSeeders(r?.seeders ?? [])
-      setError(null)
-    } catch (e) {
-      setError(String(e?.message ?? e))
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!active) return
-    refresh()
-    const id = setInterval(refresh, 5000)
-    return () => clearInterval(id)
-  }, [active, refresh, reload])
-
-  // Fetch the latest published seeder version once per open of the section.
-  useEffect(() => {
-    if (!active) return
-    let cancelled = false
-    fetch('https://api.github.com/repos/peerloomllc/pearcircle/releases/latest', {
-      headers: { accept: 'application/vnd.github+json' },
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((rel) => {
-        if (cancelled || !rel?.tag_name) return
-        // The newest attached installer, since a release can carry older
-        // seeder builds forward.
-        setLatestVersion(latestSeederVersion(rel))
-      })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [active])
-
-  // Revocation is per-circle at the protocol level; "revoke everywhere"
-  // loops circle:seeder:revoke across every live circle this device seeds.
-  const revokeEverywhere = async (seeder) => {
-    setPending(seeder.pubkey)
-    try {
-      for (const circle of seeder.circles) {
-        if (circle.revoked) continue
-        await pear.call('circle:seeder:revoke', { circleId: circle.circleId, pubkey: seeder.pubkey })
-      }
-      await refresh()
-      setConfirmingRevoke(null)
-    } catch (e) {
-      setError(String(e?.message ?? e))
-    } finally {
-      setPending(null)
-    }
-  }
-
-  // Re-admit a seeder for every circle it was revoked from. Mirror of
-  // revokeEverywhere — loops circle:seeder:approve. Re-admission must be an
-  // explicit action: a revoked seeder no longer auto-re-admits when it
-  // re-announces (proposal 2026-05-21 amendment, durable revocation).
-  const reAdmit = async (seeder) => {
-    setPending(seeder.pubkey)
-    setError(null)
-    try {
-      for (const circle of seeder.revokedCircles) {
-        await pear.call('circle:seeder:approve', { circleId: circle.circleId, pubkey: seeder.pubkey })
-      }
-      await refresh()
-    } catch (e) {
-      setError(String(e?.message ?? e))
-    } finally {
-      setPending(null)
-    }
-  }
-
-  // Forget a seeder device entirely (proposal 2026-06-17-seeder-leave
-  // -propagation): writes a `left` tombstone for every circle it's in (live or
-  // revoked) so it disappears from this list. The reliable fallback for a seeder
-  // that left while no member was connected, so the in-band notice was missed.
-  // If the same seeder ever reconnects + re-announces, it auto-re-admits fresh.
-  const removeEverywhere = async (seeder) => {
-    setPending(seeder.pubkey)
-    setError(null)
-    try {
-      for (const circle of seeder.circles) {
-        try { await pear.call('circle:seeder:remove', { circleId: circle.circleId, pubkey: seeder.pubkey }) } catch {}
-      }
-      await refresh()
-      setConfirmingRemove(null)
-    } catch (e) {
-      setError(String(e?.message ?? e))
-    } finally {
-      setPending(null)
-    }
-  }
-
-  const toggleFollow = async (seeder) => {
-    setError(null)
-    try {
-      await pear.call('circle:seeder:follow:set', { pubkey: seeder.pubkey, enabled: !seeder.followed })
-      await refresh()
-    } catch (e) {
-      setError(String(e?.message ?? e))
-    }
-  }
-
-  // Each seeder device, with its circles split into live and revoked. A
-  // device revoked from every circle is hidden; re-admission stays explicit
-  // (proposal 2026-05-21 amendment): scanning its code again does it.
-  // A circle counts as actually held only once the seeder has checked in for
-  // it. The admission row on its own proves nothing: it is written locally for
-  // every followed seeder when a circle is created, so a switched-off machine
-  // would otherwise read as covering the circle. See lib/seederContact.js.
-  const seederRows = seeders
-    .map((sd) => {
-      const s = summarizeSeederCircles(sd.circles)
-      return {
-        ...sd,
-        liveCircles: s.live,
-        heldCircles: s.held,
-        unconfirmedCircles: s.unconfirmed,
-        revokedCircles: s.revoked,
-        lastSeenAt: s.lastSeenAt,
-      }
-    })
-    // Only seeders a circle still uses; scanning a removed one's code again
-    // brings it back.
-    .filter((sd) => sd.liveCircles.length > 0)
-
-  return (
-    <div>
-      <ErrorPopup text={error} onClose={() => setError(null)} />
-      {seederRows.length > 0 && (
-        <ul style={{ listStyle: 'none', padding: 0, margin: `${spacing.sm}px 0 0 0` }}>
-          {seederRows.map((seeder) => {
-            const isPending = pending === seeder.pubkey
-            const labelLine = seeder.label || ('Seeder ' + seeder.pubkey.slice(0, 8))
-            const heldNames = seeder.heldCircles.map((c) => c.name).join(', ')
-            const unconfirmedNames = seeder.unconfirmedCircles.map((c) => c.name).join(', ')
-            const revokedNames = seeder.revokedCircles.map((c) => c.name).join(', ')
-            return (
-              <li key={seeder.pubkey} style={{
-                padding: `${spacing.sm}px 0`,
-                borderBottom: `1px solid ${colors.divider}`,
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: spacing.sm }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ ...typography.body, color: colors.text.primary, overflowWrap: 'anywhere' }}>
-                      {labelLine} <span style={{ ...typography.caption, color: colors.text.muted }}>(PearCircle Seeder)</span>
-                    </div>
-                    {seeder.heldCircles.length > 0 && (
-                      <div style={{ ...typography.caption, color: colors.text.secondary }}>
-                        Seeding {seeder.heldCircles.length} {seeder.heldCircles.length === 1 ? 'circle' : 'circles'}: {heldNames}
-                      </div>
-                    )}
-                    {/* Admitted but never heard from for these circles, so we
-                        cannot claim it is holding them. Showing this separately
-                        is the point of the row: a switched-off seeder used to
-                        render identically to a working one. */}
-                    {seeder.unconfirmedCircles.length > 0 && (
-                      <div style={{ ...typography.caption, color: colors.warn }}>
-                        Not confirmed for {seeder.unconfirmedCircles.length} {seeder.unconfirmedCircles.length === 1 ? 'circle' : 'circles'}: {unconfirmedNames}
-                      </div>
-                    )}
-                    {seeder.liveCircles.length > 0 && (
-                      <div style={{ ...typography.caption, color: seeder.lastSeenAt === null ? colors.warn : colors.text.secondary }}>
-                        {seeder.lastSeenAt === null
-                          ? 'Never checked in with this phone'
-                          : 'Last checked in ' + ageLabel(seeder.lastSeenAt)}
-                      </div>
-                    )}
-                    {seeder.revokedCircles.length > 0 && (
-                      <div style={{ ...typography.caption, color: colors.warn }}>
-                        Revoked from {seeder.revokedCircles.length} {seeder.revokedCircles.length === 1 ? 'circle' : 'circles'}: {revokedNames}
-                      </div>
-                    )}
-                    {/* Seeder build version + update flag (proposal 2026-06-05
-                        -seeder-update slices 1+2). A non-null version shows the
-                        build, and an "update available" hint when the latest
-                        published release is newer; null means connected but on a
-                        pre-version (out-of-date) build; undefined means not seen
-                        this session, so we say nothing. */}
-                    {typeof seeder.version === 'string' && (
-                      isSeederVersionNewer(latestVersion, seeder.version) ? (
-                        <div style={{ ...typography.caption, color: colors.warn }}>
-                          Version {seeder.version} — update available (v{latestVersion})
-                        </div>
-                      ) : (
-                        <div style={{ ...typography.caption, color: colors.text.secondary }}>
-                          Version {seeder.version}{latestVersion ? ' — up to date' : ''}
-                        </div>
-                      )
-                    )}
-                    {seeder.version === null && (
-                      <div style={{ ...typography.caption, color: colors.warn }}>
-                        Version unknown — update recommended
-                      </div>
-                    )}
-                  </div>
-                  {seeder.liveCircles.length > 0 && (
-                    <button
-                      onClick={() => setConfirmingRevoke(seeder)}
-                      disabled={isPending}
-                      title='Revoke seeder'
-                      aria-label='Revoke seeder'
-                      style={iconBtnStyle({ disabled: isPending, destructive: true })}>
-                      <Trash size={18} weight='regular' />
-                    </button>
-                  )}
-                </div>
-                {seeder.revokedCircles.length > 0 && (
-                  <button
-                    onClick={() => reAdmit(seeder)}
-                    disabled={isPending}
-                    style={{
-                      width: '100%', marginTop: spacing.sm, padding: `${spacing.sm + 2}px`,
-                      background: 'transparent', color: colors.text.primary,
-                      border: `1px solid ${colors.text.muted}`, borderRadius: radius.md,
-                      cursor: isPending ? 'not-allowed' : 'pointer', opacity: isPending ? 0.5 : 1,
-                      fontFamily: typography.fontFamily, fontSize: 14,
-                    }}>
-                    {isPending ? 'Working...' : (seeder.revokedCircles.length === 1 ? 'Re-admit' : 'Re-admit all')}
-                  </button>
-                )}
-                <div style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                  gap: spacing.sm, marginTop: spacing.sm,
-                }}>
-                  <span style={{ ...typography.caption, color: colors.text.secondary }}>
-                    Auto-follow new circles
-                  </span>
-                  <ToggleSwitch
-                    label='Auto-follow new circles'
-                    on={!!seeder.followed}
-                    disabled={isPending}
-                    onChange={() => toggleFollow(seeder)}
-                  />
-                </div>
-                {/* Forget this seeder entirely. Distinct from Revoke (which
-                    keeps it listed for re-admit): Remove clears it from the
-                    list. Use it for a seeder that left on its own. */}
-                <button
-                  onClick={() => setConfirmingRemove(seeder)}
-                  disabled={isPending}
-                  style={{
-                    marginTop: spacing.sm, padding: 0,
-                    background: 'transparent', border: 'none',
-                    color: colors.text.muted, cursor: isPending ? 'not-allowed' : 'pointer',
-                    fontFamily: typography.fontFamily, fontSize: 12, textDecoration: 'underline',
-                  }}>
-                  Remove from list
-                </button>
-              </li>
-            )
-          })}
-        </ul>
-      )}
-      {confirmingRevoke && (
-        <ConfirmSheet
-          title='Revoke seeder?'
-          message={<>
-            Revoke <strong>{confirmingRevoke.label || ('Seeder ' + confirmingRevoke.pubkey.slice(0, 8))}</strong> from
-            all {confirmingRevoke.liveCircles.length} of its {confirmingRevoke.liveCircles.length === 1 ? 'circle' : 'circles'}?
-            Members will refuse to replicate to it within seconds. You can re-admit it
-            later from this list.
-          </>}
-          confirmLabel='Revoke'
-          destructive
-          busy={pending === confirmingRevoke.pubkey}
-          onConfirm={() => revokeEverywhere(confirmingRevoke)}
-          onClose={() => { if (pending !== confirmingRevoke.pubkey) setConfirmingRevoke(null) }}
-        />
-      )}
-      {confirmingRemove && (
-        <ConfirmSheet
-          title='Remove seeder?'
-          message={<>
-            Remove <strong>{confirmingRemove.label || ('Seeder ' + confirmingRemove.pubkey.slice(0, 8))}</strong> from
-            this list entirely? Use this when the seeder has stopped running or you took it off your circles.
-            If it ever reconnects and announces again, it'll come back automatically.
-          </>}
-          confirmLabel='Remove'
-          destructive
-          busy={pending === confirmingRemove.pubkey}
-          onConfirm={() => removeEverywhere(confirmingRemove)}
-          onClose={() => { if (pending !== confirmingRemove.pubkey) setConfirmingRemove(null) }}
-        />
-      )}
     </div>
   )
 }

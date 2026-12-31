@@ -2,6 +2,17 @@
 
 Per-app decision log for PearCircle. Append-only, newest on top. See `/home/tim/peerloomllc/CONSTITUTION.md` §4 for the entry format.
 
+## 2026-12-31 - The PearCircle Seeder is removed
+Tier: T3. Proposal approved by Tim on 2026-12-31 (kept outside this repo).
+Context: PeerLoom Seeder replaced the PearCircle Seeder on 2026-10-14. The app still carried the old one: its own mode of the worklet, three Protomux channels, pairing, and a list in Settings.
+Choice:
+- The seed mode, seed invites, pairing, auto-follow and every screen for the old seeder are gone. A phone no longer replicates with a key that a circle lists as `seeder:` unless that key is a current member or watcher.
+- The storing rule for `seeder:` rows stays (`shouldAcceptSeederRow`). Circles have such rows in their log and older versions still write them, and phones with different storing rules never hold the same rows again. A change of keys leaves the rows behind.
+- A person whose circle lists an old seeder, and who uses no PeerLoom Seeder, is told once in Settings > Seeders & relay that the old one no longer works.
+- At start the phone deletes `seederfollow:*`, `seederseen:*` and `plSeederPromptDismissed` from its own database.
+Alternatives considered: keep the old one working next to PeerLoom Seeder - two sets of code for one job, and the old one did not follow a change of keys by itself.
+Consequences: a circle that relied on an old seeder alone has no always-on copy after the update until PeerLoom Seeder is set up. Going back to an earlier version means pairing the old seeder again.
+
 ## 2026-12-30 - Member rows and places are signed
 Tier: T3. Proposal approved by Tim on 2026-12-30 (kept outside this repo).
 Context: positions, pauses, arrivals and trips carry the signature of their person. The rows with names and photos, and the places, did not.

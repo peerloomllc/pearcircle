@@ -1,6 +1,10 @@
 // Pure decision function for the seeder:{pubkey} apply branch.
 // Proposal 2026-05-19-blind-seeder-peers slice 3a.
 //
+// The PearCircle Seeder is retired and nothing here writes these rows any more.
+// The rule stays: circles have them in their log, and every phone in a circle has
+// to store the same rows. A circle with new keys starts without them.
+//
 // Schema (deviates from the proposal text — the proposal used `addedBy`
 // as the signer field; this implementation adds an explicit `writer`
 // field so re-admits and revokes by different members can each carry
@@ -86,120 +90,4 @@ function shouldAcceptSeederRow ({
   return true
 }
 
-// Build the unsigned value for a revoke write. Preserves addedBy / addedAt /
-// label from the existing row so a future re-admit (slice 3d) can restore
-// "who first admitted this seeder" without losing history. Caller signs the
-// returned value with the revoker's secret key before appending.
-//
-// Returns null if the existing row is missing required fields (caller
-// should refuse the IPC in that case rather than write a malformed revoke).
-function buildSeederRevoke ({ existing, revokerPubkeyHex, now }) {
-  if (!existing || typeof existing !== 'object') return null
-  if (typeof existing.pubkey !== 'string') return null
-  if (typeof existing.addedBy !== 'string') return null
-  if (typeof existing.addedAt !== 'number') return null
-  if (typeof revokerPubkeyHex !== 'string' || !HEX_64.test(revokerPubkeyHex)) return null
-  if (typeof now !== 'number' || !Number.isFinite(now)) return null
-  const out = {
-    pubkey: existing.pubkey,
-    writer: revokerPubkeyHex,
-    addedBy: existing.addedBy,
-    addedAt: existing.addedAt,
-    updatedAt: now,
-    revoked: true,
-    revokedAt: now,
-    revokedBy: revokerPubkeyHex,
-    v: 1,
-  }
-  if (typeof existing.label === 'string' && existing.label.length > 0) {
-    out.label = existing.label
-  }
-  return out
-}
-
-// Build the unsigned value for an admission write — fresh admit or re-admit
-// after revoke. Proposal 2026-05-19-blind-seeder-peers slice 3d.
-//
-// Fresh admit (existing=null): addedBy=writer=adminPubkey,
-// addedAt=updatedAt=now. Optional label.
-//
-// Re-admit (existing carries a previously-revoked row): preserves the
-// original addedBy and addedAt so the row's history of "first admitter"
-// stays intact. Sets writer=adminPubkey (may differ from addedBy),
-// updatedAt=now, NO revoked field — that's what makes this a re-admit
-// instead of a stale write. Label can be overridden by the new caller
-// or inherited from existing.
-//
-// Caller signs the returned value with the admin's secret key before
-// appending. Returns null on malformed input so the IPC refuses rather
-// than writing a garbage row.
-function buildSeederAdmission ({ seederPubkey, adminPubkeyHex, label, existing, now }) {
-  if (!isHex64(seederPubkey)) return null
-  if (!isHex64(adminPubkeyHex)) return null
-  if (typeof now !== 'number' || !Number.isFinite(now)) return null
-  if (label !== undefined && label !== null && typeof label !== 'string') return null
-
-  const inheritedAddedBy = existing && isHex64(existing.addedBy) ? existing.addedBy : null
-  const inheritedAddedAt = existing && typeof existing.addedAt === 'number' && Number.isFinite(existing.addedAt) ? existing.addedAt : null
-  const inheritedLabel = existing && typeof existing.label === 'string' && existing.label.length > 0 ? existing.label : null
-
-  const out = {
-    pubkey: seederPubkey,
-    writer: adminPubkeyHex,
-    addedBy: inheritedAddedBy ?? adminPubkeyHex,
-    addedAt: inheritedAddedAt ?? now,
-    updatedAt: now,
-    v: 1,
-  }
-  // label semantics: undefined = not provided, keep the existing label; a
-  // non-empty string = set it; null or '' = explicitly clear it (an operator
-  // who blanked the seeder nickname, proposal 2026-07-15-seeder-nickname).
-  const resolvedLabel = label === undefined
-    ? inheritedLabel
-    : ((typeof label === 'string' && label.length > 0) ? label : null)
-  if (resolvedLabel) out.label = resolvedLabel
-  return out
-}
-
-// Normalize an operator-set seeder nickname: trim, strip control chars, cap
-// length. Returns null for empty/blank input (falls back to the hex pubkey).
-function sanitizeSeederNickname (raw) {
-  if (typeof raw !== 'string') return null
-  // Strip C0 control chars + DEL, then trim and cap length.
-  const clean = raw.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 48)
-  return clean.length > 0 ? clean : null
-}
-
-// Build the unsigned value for a `left` tombstone — the seeder operator left
-// this circle (in-band notice or manual member-side Remove). Proposal
-// 2026-06-17-seeder-leave-propagation. Like buildSeederRevoke, preserves
-// addedBy / addedAt / label so a later re-enroll keeps its first-admit history,
-// but marks the row `left` (hidden from the member list) rather than `revoked`
-// (which lingers for re-admit). `byPubkeyHex` is the member recording the leave
-// (the receiver of the in-band notice, or the user pressing Remove). Caller
-// signs before appending. Returns null on malformed input.
-function buildSeederGone ({ existing, byPubkeyHex, now }) {
-  if (!existing || typeof existing !== 'object') return null
-  if (typeof existing.pubkey !== 'string') return null
-  if (typeof existing.addedBy !== 'string') return null
-  if (typeof existing.addedAt !== 'number') return null
-  if (typeof byPubkeyHex !== 'string' || !HEX_64.test(byPubkeyHex)) return null
-  if (typeof now !== 'number' || !Number.isFinite(now)) return null
-  const out = {
-    pubkey: existing.pubkey,
-    writer: byPubkeyHex,
-    addedBy: existing.addedBy,
-    addedAt: existing.addedAt,
-    updatedAt: now,
-    left: true,
-    leftAt: now,
-    leftBy: byPubkeyHex,
-    v: 1,
-  }
-  if (typeof existing.label === 'string' && existing.label.length > 0) {
-    out.label = existing.label
-  }
-  return out
-}
-
-module.exports = { shouldAcceptSeederRow, buildSeederRevoke, buildSeederAdmission, buildSeederGone, sanitizeSeederNickname }
+module.exports = { shouldAcceptSeederRow }
