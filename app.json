@@ -17,7 +17,6 @@
         ],
         "NSCameraUsageDescription": "Used to scan circle invite QR codes and set your profile photo",
         "NSPhotoLibraryUsageDescription": "Used to set your profile photo",
-        "NSMicrophoneUsageDescription": "Required by AVCaptureSession for QR scanning",
         "NSLocationWhenInUseUsageDescription": "PearCircle shows your location to other members of your circle while the app is open.",
         "NSLocationAlwaysAndWhenInUseUsageDescription": "PearCircle shares your location with your circle and notifies them when you arrive at or leave the Places you have set, even when the app is closed.",
         "NSMotionUsageDescription": "PearCircle notices when you start moving so it can keep your circle's map fresh without keeping GPS on while you are still.",
@@ -96,7 +95,12 @@
           }
         }
       ],
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
       "expo-notifications",
       [
         "expo-splash-screen",
