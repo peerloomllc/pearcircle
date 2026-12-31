@@ -72,6 +72,7 @@ const THEME_KEY = 'pc:theme'
 // the rest of AsyncStorage.
 const ONBOARDING_COMPLETE_KEY = 'pc:onboardingComplete'
 const TOUR_PENDING_KEY = 'pc:tourPending'
+const LOCATION_ASKED_KEY = 'pc:locationAsked' // Android: 'yes', or 'never' once Android no longer asks
 // Comma-separated ids of "what's new" feature tours already shown.
 const FEATURE_TOURS_SEEN_KEY = 'pc:featureToursSeen'
 // Two-week donation-reminder modal (mirrors PearCal/PearGuard). The
@@ -570,11 +571,30 @@ const _iosStartupLoaded = Promise.all([
   new Promise<void>((r) => { _workletSettled = r }),
 ])
 
-// iOS first-run location priming gate (Activity path only; iOS never runs
-// headless). Module-scoped because the `ready` native handler sets it and the
-// WebView's shell:permission:proceed clears it -- both now outside the Index
-// component's closure.
+// The page's own location card is due before the system asks (permission:prime).
+// Module-scoped because the `ready` native handler sets it and the WebView's
+// shell:permission:proceed clears it -- both now outside the Index component's
+// closure.
 let _pendingLocationStart = false
+
+// Android's 'denied' is 'askable' here as long as Android can still ask.
+async function locationStatus(): Promise<string> {
+  const status: string = await PearCircleLocation?.getAuthorizationStatus?.()
+  if (Platform.OS !== 'android' || status !== 'denied') return status
+  return (await AsyncStorage.getItem(LOCATION_ASKED_KEY)) === 'never' ? status : 'askable'
+}
+
+// Android: startUpdates asks for location itself when it is not allowed, and Google
+// Play wants the page's card before that. So ask for the card instead.
+async function startLocation() {
+  const status = Platform.OS === 'android' ? await locationStatus() : null
+  if (status === 'askable') {
+    _pendingLocationStart = true
+    emitEvent('permission:prime', {})
+  }
+  if (status === 'askable' || status === 'denied') return
+  await PearCircleLocation?.startUpdates?.()
+}
 
 // Rollback switch for Android adaptive location (proposal 2026-09-30). false
 // leaves Android on the full GPS stream with no OS geofences, exactly as before.
@@ -928,8 +948,8 @@ function stopLocation(data: any): Promise<any> {
 
 // The one-time FGS / location-permission bring-up, fired off the worklet's
 // `ready` event. Factored to module scope (was the Index component's
-// onReadyOnce) so the headless boot/update path runs it too. iOS keeps the
-// first-run priming-modal gate; Android awaits notification setup first so
+// onReadyOnce) so the headless boot/update path runs it too. The first run
+// waits for the page's location card; Android awaits notification setup first so
 // the POST_NOTIFICATIONS and FINE_LOCATION dialogs don't race a shared
 // PermissionListener. On Android it also mirrors sharing state into the
 // native autostart gate so a subsequent reboot can resume without the JS
@@ -962,16 +982,17 @@ async function onBackendReady(data: any) {
     }
     return
   }
-  // Android: existing flow. Emit permission:status after the request
-  // resolves so the home banner can nudge "Allow only while using the app"
-  // users toward Settings -> "Allow all the time". We await notif setup
-  // first so the POST_NOTIFICATIONS dialog resolves before FINE_LOCATION --
-  // otherwise the two share a PermissionListener and the wrong grant result
-  // can start the FGS without location permission, crashing on Android 14+.
+  // Android: once the card was answered, only the home banner and turning sharing
+  // on bring it back. Emit permission:status so the home banner can nudge "Allow
+  // only while using the app" users toward Settings -> "Allow all the time". We
+  // await notif setup first so the POST_NOTIFICATIONS dialog resolves before
+  // FINE_LOCATION -- otherwise the two share a PermissionListener and the wrong
+  // grant result can start the FGS without location permission, crashing on
+  // Android 14+.
   try {
     await _notifSetupReady
-    await PearCircleLocation.startUpdates?.()
-    const post: string = await PearCircleLocation.getAuthorizationStatus?.()
+    if (await locationStatus() !== 'askable' || !await AsyncStorage.getItem(LOCATION_ASKED_KEY)) await startLocation()
+    const post = await locationStatus()
     if (typeof post === 'string') emitEvent('permission:status', { status: post })
   } catch (e: any) {
     console.warn('startUpdates failed', e?.message)
@@ -1013,7 +1034,7 @@ function registerNativeActionHandlers() {
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') return
     if (data.anyEnabled) _allPaused = false
     try {
-      if (data.anyEnabled) await PearCircleLocation?.startUpdates?.()
+      if (data.anyEnabled) await startLocation()
       else {
         await stopLocation(data)
         _locationFlowing = false
@@ -1251,7 +1272,7 @@ export default function Index() {
       // the banner needs to auto-dismiss / change copy without
       // requiring a relaunch. Cheap (single native call), idempotent.
       if (s === 'active' && PearCircleLocation?.getAuthorizationStatus) {
-        PearCircleLocation.getAuthorizationStatus().then((status: string) => {
+        locationStatus().then((status: string) => {
           emitEvent('permission:status', { status })
         }).catch(() => {})
       }
@@ -1687,7 +1708,7 @@ export default function Index() {
       // Start the native foreground location service. Used by the
       // sharing toggle to resume location updates after a stop.
       try {
-        await PearCircleLocation?.startUpdates?.()
+        await startLocation()
         respond(msg.id, { ok: true })
       } catch (err: any) {
         respond(msg.id, { ok: false, error: err?.message ?? String(err) })
@@ -1927,17 +1948,34 @@ export default function Index() {
       return
     }
     if (msg.method === 'shell:permission:proceed') {
-      // WebView's "Continue" tap on the priming modal. iOS: now fire
-      // the system dialog. Whatever the user picks (Always, WhenInUse,
+      // WebView's "Continue" tap on the priming modal: now fire the
+      // system dialog. Whatever the user picks (Always, WhenInUse,
       // Don't Allow, Allow Once), we then publish the post-decision
       // status so the home banner can react.
-      if (Platform.OS !== 'ios') { respond(msg.id, { ok: false, reason: 'not_ios' }); return }
-      if (!_pendingLocationStart) { respond(msg.id, { ok: false, reason: 'not_pending' }); return }
+      if (Platform.OS === 'ios' && !_pendingLocationStart) { respond(msg.id, { ok: false, reason: 'not_pending' }); return }
       _pendingLocationStart = false
       try {
-        await PearCircleLocation?.startUpdates?.()
-        const post: string = await PearCircleLocation?.getAuthorizationStatus?.()
+        let start = true
+        if (Platform.OS === 'android') {
+          const { ACCESS_FINE_LOCATION: fine, ACCESS_COARSE_LOCATION: coarse } = PermissionsAndroid.PERMISSIONS
+          const answer = (await PermissionsAndroid.requestMultiple([fine, coarse]))[fine]
+          await AsyncStorage.setItem(LOCATION_ASKED_KEY, answer === 'never_ask_again' ? 'never' : 'yes')
+          start = answer === 'granted'
+        }
+        if (start) await PearCircleLocation?.startUpdates?.()
+        const post = await locationStatus()
         emitEvent('permission:status', { status: post })
+        respond(msg.id, { ok: true })
+      } catch (err: any) {
+        respond(msg.id, { ok: false, error: err?.message ?? String(err) })
+      }
+      return
+    }
+    if (msg.method === 'shell:permission:later') {
+      // Android: "Not now" on the card.
+      _pendingLocationStart = false
+      try {
+        await AsyncStorage.setItem(LOCATION_ASKED_KEY, 'yes')
         respond(msg.id, { ok: true })
       } catch (err: any) {
         respond(msg.id, { ok: false, error: err?.message ?? String(err) })
@@ -1950,9 +1988,9 @@ export default function Index() {
       // Android implement getAuthorizationStatus with the same string
       // vocabulary (proposal-aligned UI handles both).
       try {
-        const status = await PearCircleLocation?.getAuthorizationStatus?.()
+        const status = await locationStatus()
         // prime: the location question is waiting for the page (permission:prime).
-        respond(msg.id, { status: typeof status === 'string' ? status : 'unknown', prime: _pendingLocationStart })
+        respond(msg.id, { status: typeof status === 'string' ? status : 'unknown', prime: _pendingLocationStart && (Platform.OS === 'ios' || status === 'askable') })
       } catch (err: any) {
         respond(msg.id, { status: 'unknown', error: err?.message ?? String(err) })
       }
