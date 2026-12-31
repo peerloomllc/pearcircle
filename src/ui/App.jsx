@@ -5783,14 +5783,14 @@ function CirclesSection ({ active = true, onChanged }) {
             title={isDelete ? 'Delete circle?' : 'Leave circle?'}
             message={isDelete
               ? <>
-                  Delete <strong>{confirmingFor.name}</strong>{detail ? <> ({detail})</> : null}? This removes the circle for everyone in it. This cannot be undone.
+                  Delete <strong>{confirmingFor.name}</strong>{detail ? <> ({detail})</> : null}? This removes the circle for everyone in it. This cannot be undone. If nobody is online right now, PearCircle tells them later, when it is open and finds one of them. It tries for 7 days.
                   {deletingNewer && (
                     <span style={{ display: 'block', marginTop: spacing.sm, color: colors.error }}>
                       Heads up: this is the <strong>new</strong> circle you just recreated. Members are migrating to it. You probably meant to delete the older one being replaced.
                     </span>
                   )}
                 </>
-              : <>Leave <strong>{confirmingFor.name}</strong>? You will stop sharing with this circle, and its places and history are erased from this phone. The others keep what you shared before. You can rejoin later if someone shares the invite again.</>}
+              : <>Leave <strong>{confirmingFor.name}</strong>? You will stop sharing with this circle, and its places and history are erased from this phone. The others keep what you shared before. You can rejoin later if someone shares the invite again. If nobody is online right now, PearCircle tells them later, when it is open and finds one of them. It tries for 7 days.</>}
             confirmLabel={isDelete ? 'Delete' : 'Leave'}
             destructive
             busy={pending === confirmingFor.circleId}
