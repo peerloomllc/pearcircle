@@ -173,6 +173,20 @@ if (typeof document !== 'undefined' && !document.getElementById('pearcircle-time
   document.head.appendChild(styleEl)
 }
 
+// Every button takes a tap on at least 44 by 44 px, also when it looks smaller.
+if (typeof document !== 'undefined' && !document.getElementById('pearcircle-tap-area')) {
+  const styleEl = document.createElement('style')
+  styleEl.id = 'pearcircle-tap-area'
+  styleEl.textContent = `
+    button, [role="button"] { position: relative; }
+    button::after, [role="button"]::after {
+      content: ''; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 100%; height: 100%; min-width: 44px; min-height: 44px;
+    }
+  `
+  document.head.appendChild(styleEl)
+}
+
 // Theme palette. CSS variables on :root provide the dark default (matches
 // pre-theme behavior, no flash on cold start). [data-theme="light"]
 // overrides every variable in the light palette. JS toggles by setting
@@ -188,40 +202,42 @@ if (typeof document !== 'undefined' && !document.getElementById('pearcircle-them
   const styleEl = document.createElement('style')
   styleEl.id = 'pearcircle-theme-vars'
   styleEl.textContent = `
-    :root {
+    :root, [data-theme="dark"] {
       --color-primary: #9FE15A;
       --color-primary-dark: #5BAF3A;
       --color-accent: #7ec4cf;
-      --color-error: #ef5350;
+      --color-error: #f05a57;
       --color-warn: #ffb74d;
       --color-success: #7ec77a;
       --color-text-primary: #f0f0f0;
       --color-text-secondary: #a0a0a0;
-      --color-text-muted: #666666;
+      --color-text-muted: #8d8d8d;
       --color-text-on-primary: #0a1f23;
       --color-surface-base: #0d0d0d;
       --color-surface-card: #1a1a1a;
       --color-surface-elevated: #252525;
       --color-surface-input: #1c1c1c;
       --color-border: #4d4d4d;
+      --color-edge: #6f6f6f;
       --color-divider: #2e2e2e;
     }
     [data-theme="light"] {
-      --color-primary: #5BAF3A;
+      --color-primary: #3e7627;
       --color-primary-dark: #3F8A26;
-      --color-accent: #3a8a99;
+      --color-accent: #317581;
       --color-error: #c62828;
-      --color-warn: #b8730f;
-      --color-success: #2e7d32;
+      --color-warn: #965e0c;
+      --color-success: #2c7930;
       --color-text-primary: #1a1916;
       --color-text-secondary: #5a5a5a;
-      --color-text-muted: #999999;
+      --color-text-muted: #6a6a6a;
       --color-text-on-primary: #ffffff;
       --color-surface-base: #f7f5f0;
       --color-surface-card: #ffffff;
       --color-surface-elevated: #fafafa;
       --color-surface-input: #f0ede8;
       --color-border: #e0ddd5;
+      --color-edge: #92876c;
       --color-divider: #ececec;
     }
   `
@@ -1242,7 +1258,7 @@ function PermissionBanner ({ status, onOpenSettings, onDismiss }) {
     ? "PearCircle can't share your location. Turn it on in Settings to keep your circles in sync."
     : "You've allowed location only while using the app. Set it to Always so sharing keeps running in the background."
   return (
-    <div style={{
+    <div data-theme='dark' style={{
       position: 'absolute', top: 0, left: 0, right: 0, zIndex: 50,
       padding: `calc(env(safe-area-inset-top, 24px) + ${spacing.sm}px) ${spacing.base}px ${spacing.sm}px`,
       background: 'rgba(26,26,26,0.92)',
@@ -1294,7 +1310,7 @@ function PermissionBanner ({ status, onOpenSettings, onDismiss }) {
 // after dismissal.
 function BatteryOptBanner ({ onOpenSettings, onDismiss }) {
   return (
-    <div style={{
+    <div data-theme='dark' style={{
       position: 'absolute', top: 0, left: 0, right: 0, zIndex: 50,
       padding: `calc(env(safe-area-inset-top, 24px) + ${spacing.sm}px) ${spacing.base}px ${spacing.sm}px`,
       background: 'rgba(26,26,26,0.92)',
@@ -1360,7 +1376,7 @@ const SYNC_FAIL_BANNER_THRESHOLD = 5
 // tradeoff rather than prescriptive, and the banner is dismissible.
 function BackupReminderBanner ({ neverBackedUp, onOpen, onDismiss }) {
   return (
-    <div style={{
+    <div data-theme='dark' style={{
       position: 'absolute', top: 0, left: 0, right: 0, zIndex: 50,
       padding: `calc(env(safe-area-inset-top, 24px) + ${spacing.sm}px) ${spacing.base}px ${spacing.sm}px`,
       background: 'rgba(26,26,26,0.92)',
@@ -1405,7 +1421,7 @@ function BackupReminderBanner ({ neverBackedUp, onOpen, onDismiss }) {
 
 function NetworkLocationBanner ({ onOpenSettings, onDismiss }) {
   return (
-    <div style={{
+    <div data-theme='dark' style={{
       position: 'absolute', top: 0, left: 0, right: 0, zIndex: 50,
       padding: `calc(env(safe-area-inset-top, 24px) + ${spacing.sm}px) ${spacing.base}px ${spacing.sm}px`,
       background: 'rgba(26,26,26,0.92)',
@@ -1453,7 +1469,7 @@ function NetworkLocationBanner ({ onOpenSettings, onDismiss }) {
 // signal. Dismissible per session; re-arms automatically once a poll succeeds.
 function SyncInterruptedBanner ({ onDismiss }) {
   return (
-    <div style={{
+    <div data-theme='dark' style={{
       position: 'absolute', top: 0, left: 0, right: 0, zIndex: 50,
       padding: `calc(env(safe-area-inset-top, 24px) + ${spacing.sm}px) ${spacing.base}px ${spacing.sm}px`,
       background: 'rgba(26,26,26,0.92)',
@@ -1810,7 +1826,7 @@ function ToggleSwitch ({ on, onChange, disabled = false }) {
         width: 44, height: 26, flexShrink: 0, padding: 0,
         position: 'relative', borderRadius: radius.full,
         background: on ? colors.primary : colors.surface.input,
-        border: `1px solid ${on ? colors.primary : colors.border}`,
+        border: `1px solid ${on ? colors.primary : colors.edge}`,
         cursor: disabled ? 'default' : 'pointer',
         opacity: disabled ? 0.5 : 1,
         transition: 'background 0.15s ease, border-color 0.15s ease',
@@ -1867,7 +1883,7 @@ function SeederModal ({ title, text, busy = false, confirmLabel, danger = false,
             {onConfirm && (
               <button data-haptic='medium' onClick={onConfirm} style={{
                 width: '100%', padding: '12px', borderRadius: radius.md, border: 'none', cursor: 'pointer',
-                background: danger ? colors.error : colors.primary, color: danger ? '#fff' : colors.text.onPrimary,
+                background: danger ? colors.error : colors.primary, color: colors.text.onPrimary,
                 fontFamily: typography.fontFamily, fontWeight: 500, fontSize: 14, marginBottom: spacing.sm,
               }}>{confirmLabel}</button>
             )}
@@ -2021,7 +2037,7 @@ function SeederSection ({ active = true }) {
           <input value={link} onChange={(e) => setLink(e.target.value)} placeholder='Paste the seeder link'
             aria-label='Seeder pairing link' autoCapitalize='none' autoCorrect='off' spellCheck={false} autoFocus
             style={{ flex: 1, minWidth: 0, padding: spacing.sm, fontSize: typography.caption.fontSize, borderRadius: radius.md,
-              border: `1px solid ${colors.text.muted}`, background: colors.surface.input, color: colors.text.primary }} />
+              border: `1px solid ${colors.edge}`, background: colors.surface.input, color: colors.text.primary }} />
           <button onClick={() => pairWith(link)} disabled={busy || !link.trim()}
             style={{ padding: `${spacing.sm}px ${spacing.md}px`, borderRadius: radius.md, cursor: 'pointer',
               border: `1px solid ${colors.primary}`, background: 'transparent', color: colors.primary, opacity: busy || !link.trim() ? 0.5 : 1 }}>
@@ -3454,6 +3470,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
       >
         <button
           type='button'
+          data-theme='dark'
           onClick={() => setMenuOpen((m) => !m)}
           style={{
             width: '100%',
@@ -5589,7 +5606,7 @@ function CirclesSection ({ active = true, onChanged }) {
                     padding: `${spacing.xs + 2}px ${spacing.sm}px`,
                     background: colors.surface.input,
                     color: colors.text.primary,
-                    border: `1px solid ${colors.border}`,
+                    border: `1px solid ${colors.edge}`,
                     borderRadius: radius.md,
                     fontFamily: typography.fontFamily, fontSize: 14,
                     outline: 'none',
@@ -6026,7 +6043,7 @@ function CircleFilesSection ({ active, onChanged }) {
             onClick={() => { setError(null); setNotice(null); setExportingFor(c) }}
             style={{
               display: 'inline-flex', alignItems: 'center', gap: spacing.xs, flexShrink: 0,
-              padding: '8px 14px', borderRadius: radius.sm,
+              padding: '8px 14px', minHeight: 44, borderRadius: radius.sm,
               background: 'transparent', color: colors.text.primary,
               border: `1px solid ${colors.border}`, cursor: 'pointer',
               fontFamily: typography.fontFamily, fontSize: 13, fontWeight: 400,
@@ -6077,7 +6094,7 @@ function RecreateBadge ({ label, tone = 'muted' }) {
   return (
     <span style={{
       flexShrink: 0,
-      fontSize: 10, fontWeight: 500, lineHeight: 1,
+      fontSize: 12, fontWeight: 500, lineHeight: 1,
       textTransform: 'uppercase', letterSpacing: 0.4,
       padding: '3px 6px', borderRadius: radius.full,
       color: isPrimary ? colors.text.onPrimary : colors.text.secondary,
@@ -6376,7 +6393,7 @@ function ProfileView ({ active = true, profile, sharing, setSharingForCircle, ti
             maxLength={64}
             style={{
               fontSize: 18, fontWeight: 300, textAlign: 'center', background: 'transparent',
-              fontFamily: typography.fontFamily, border: `1px solid ${colors.border}`,
+              fontFamily: typography.fontFamily, border: `1px solid ${colors.edge}`,
               borderRadius: radius.md, padding: `${spacing.xs + 2}px ${spacing.md}px`,
               color: colors.text.primary, outline: 'none',
             }}
@@ -6724,7 +6741,7 @@ function CircleSharingRow ({ circle, state, isPending, expanded, error, isLast, 
             onClick={onResume}
             disabled={isPending}
             style={{
-              padding: '8px 14px', borderRadius: radius.sm,
+              padding: '8px 14px', minHeight: 44, borderRadius: radius.sm,
               background: colors.primary, color: colors.text.onPrimary,
               border: `1px solid ${colors.primary}`,
               fontFamily: typography.fontFamily, fontWeight: 400, fontSize: 13,
@@ -6739,7 +6756,7 @@ function CircleSharingRow ({ circle, state, isPending, expanded, error, isLast, 
             onClick={onExpand}
             disabled={isPending}
             style={{
-              padding: '8px 14px', borderRadius: radius.sm,
+              padding: '8px 14px', minHeight: 44, borderRadius: radius.sm,
               background: expanded ? colors.surface.input : 'transparent',
               color: colors.text.primary,
               border: `1px solid ${colors.border}`,
@@ -6794,7 +6811,7 @@ function CircleSharingRow ({ circle, state, isPending, expanded, error, isLast, 
       )}
       {/* null on iOS, where trip sharing is hidden. */}
       {tripOn !== null && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.sm }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 }}>
           <span style={{ ...typography.caption, color: colors.text.secondary }}>Share trips</span>
           <ToggleSwitch on={tripOn} disabled={tripBusy} onChange={onTripToggle} />
         </div>
@@ -6907,7 +6924,7 @@ function TripNotificationsSection () {
     setEnabled(value)
   }, [enabled])
   return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md }}>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md, minHeight: 44 }}>
       <span style={{ ...typography.caption, color: colors.text.secondary, flex: 1 }}>
         Notify when a circle member finishes a trip. Trips are still recorded either way.
       </span>
@@ -7100,7 +7117,7 @@ function SyncReminderSection () {
                 WebkitAppearance: 'none', appearance: 'none',
                 padding: '10px 38px 10px 12px', borderRadius: radius.sm,
                 background: colors.surface.input, color: colors.text.primary,
-                border: `1px solid ${colors.border}`,
+                border: `1px solid ${colors.edge}`,
                 fontFamily: typography.fontFamily, fontSize: 14,
               }}
             />
@@ -7295,7 +7312,7 @@ function TileStyleSection ({ url, onChange }) {
     padding: `${spacing.sm}px ${spacing.md}px`,
     background: colors.surface.input,
     color: colors.text.primary,
-    border: `1px solid ${colors.border}`,
+    border: `1px solid ${colors.edge}`,
     borderRadius: radius.md,
     fontFamily: typography.monoFamily, fontSize: 13,
     outline: 'none',
@@ -7641,7 +7658,7 @@ function RegionDownloadModal ({ onClose }) {
                   width: '100%', boxSizing: 'border-box',
                   padding: '10px 12px',
                   background: colors.surface.input,
-                  border: `1px solid ${colors.border}`,
+                  border: `1px solid ${colors.edge}`,
                   borderRadius: radius.md,
                   color: colors.text.primary,
                   fontSize: 14, fontFamily: typography.fontFamily,
@@ -7889,7 +7906,7 @@ function AboutView ({ onClose, initialExpand = null, onReplayOnboarding = null }
   // Lime-on-dark contrasts with the elevated card surface and matches
   // s.primaryBtn elsewhere in the app.
   const pillBtn = {
-    width: '100%', padding: `${spacing.sm + 2}px`, borderRadius: radius.md,
+    width: '100%', minHeight: 44, padding: `${spacing.sm + 2}px`, borderRadius: radius.md,
     border: 'none', background: colors.primary,
     color: colors.text.onPrimary,
     fontFamily: typography.fontFamily, fontWeight: 400, fontSize: 14,
@@ -7991,7 +8008,7 @@ function AboutView ({ onClose, initialExpand = null, onReplayOnboarding = null }
         </div>
       </Collapsible>
 
-      <div onClick={revealGeoDiag} style={{ textAlign: 'center', fontSize: 11, fontWeight: 300, color: colors.text.muted, paddingTop: spacing.base, paddingBottom: spacing.xs, fontFamily: typography.fontFamily, cursor: 'default' }}>
+      <div onClick={revealGeoDiag} style={{ textAlign: 'center', fontSize: 12, fontWeight: 300, color: colors.text.muted, paddingTop: spacing.base, paddingBottom: spacing.xs, fontFamily: typography.fontFamily, cursor: 'default' }}>
         v{APP_VERSION}
       </div>
       <button onClick={() => setAllNotes(true)} style={{ display: 'block', margin: '0 auto', padding: spacing.sm, background: 'none', border: 'none', color: colors.primary, fontFamily: typography.fontFamily, fontSize: 13, fontWeight: 300, cursor: 'pointer' }}>What's new</button>
@@ -8157,7 +8174,7 @@ function LightningWalletModal ({ detected = false, onClose }) {
 // when a crossing is missed on a device we can't devicectl into.
 function GeofenceDiagModal ({ diag, onClose }) {
   const label = { fontSize: 12, fontWeight: 400, color: colors.text.primary, fontFamily: typography.fontFamily }
-  const mono = { fontSize: 11, fontWeight: 300, color: colors.text.secondary, fontFamily: typography.monoFamily, lineHeight: 1.6, wordBreak: 'break-word' }
+  const mono = { fontSize: 12, fontWeight: 300, color: colors.text.secondary, fontFamily: typography.monoFamily, lineHeight: 1.6, wordBreak: 'break-word' }
   const fmtTime = (ts) => {
     if (!Number.isFinite(ts)) return '?'
     const d = new Date(ts)
@@ -9339,7 +9356,7 @@ function ConfirmSheet ({ title, message, confirmLabel = 'Confirm', destructive =
           style={{
             flex: 1, padding: '12px 16px', borderRadius: radius.md,
             background: accentColor,
-            color: '#fff',
+            color: colors.text.onPrimary,
             border: `1px solid ${accentColor}`,
             cursor: busy ? 'default' : 'pointer',
             fontFamily: typography.fontFamily, fontSize: 14, fontWeight: 500,
@@ -9472,7 +9489,7 @@ function BatteryBadge ({ level, charging = false }) {
           <path d="M 9 2 L 6.5 5.4 L 8 5.4 L 7 8 L 9.5 4.6 L 8 4.6 Z" fill="#fff" stroke="#000" strokeWidth="0.3" />
         ) : null}
       </svg>
-      <span style={{ fontSize: 12, color: pct < 20 ? '#e57373' : '#aaa', fontVariantNumeric: 'tabular-nums', minWidth: 30, textAlign: 'right', display: 'inline-block' }}>{pct}%</span>
+      <span style={{ fontSize: 12, color: pct < 20 ? colors.error : colors.text.muted, fontVariantNumeric: 'tabular-nums', minWidth: 30, textAlign: 'right', display: 'inline-block' }}>{pct}%</span>
     </span>
   )
 }
@@ -9638,9 +9655,9 @@ const s = {
   circleName: { fontSize: typography.subheading.fontSize, fontWeight: 400 },
   circleMeta: { fontSize: typography.micro.fontSize, color: colors.text.muted, marginTop: 2, fontFamily: typography.monoFamily },
   label: { fontSize: typography.caption.fontSize, color: colors.text.secondary, display: 'block', marginBottom: 6, marginTop: spacing.sm },
-  input: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.text.primary, border: `1px solid ${colors.border}`, borderRadius: radius.md, fontSize: typography.subheading.fontSize, marginBottom: spacing.base, boxSizing: 'border-box' },
-  textarea: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.text.primary, border: `1px solid ${colors.border}`, borderRadius: radius.md, fontSize: typography.body.fontSize, fontFamily: typography.monoFamily, resize: 'vertical', marginBottom: spacing.base, boxSizing: 'border-box' },
-  inviteBox: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.accent, border: `1px solid ${colors.border}`, borderRadius: radius.md, fontSize: typography.micro.fontSize, fontFamily: typography.monoFamily, resize: 'vertical', marginBottom: spacing.md, minHeight: 80, boxSizing: 'border-box' },
+  input: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.text.primary, border: `1px solid ${colors.edge}`, borderRadius: radius.md, fontSize: typography.subheading.fontSize, marginBottom: spacing.base, boxSizing: 'border-box' },
+  textarea: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.text.primary, border: `1px solid ${colors.edge}`, borderRadius: radius.md, fontSize: typography.body.fontSize, fontFamily: typography.monoFamily, resize: 'vertical', marginBottom: spacing.base, boxSizing: 'border-box' },
+  inviteBox: { width: '100%', padding: spacing.md, background: colors.surface.card, color: colors.accent, border: `1px solid ${colors.edge}`, borderRadius: radius.md, fontSize: typography.micro.fontSize, fontFamily: typography.monoFamily, resize: 'vertical', marginBottom: spacing.md, minHeight: 80, boxSizing: 'border-box' },
   muted: { color: colors.text.muted, fontSize: typography.body.fontSize },
   error: { color: colors.error, marginTop: spacing.sm, fontSize: typography.body.fontSize },
   warn: { color: colors.warn, margin: `0 0 ${spacing.sm}px 0`, fontSize: typography.caption.fontSize, lineHeight: 1.4 },
@@ -9669,7 +9686,7 @@ const s = {
   leaderOverlay: { position: 'absolute', top: 0, left: 0, height: '100%', width: '100%', pointerEvents: 'none', zIndex: 1, overflow: 'visible' },
   // Attribution stays white-on-translucent-black: it overlays map tiles
   // (any theme) and the dark scrim makes it readable against any tile.
-  mapAttribution: { position: 'absolute', bottom: 4, right: 6, fontSize: 10, color: '#fff', background: 'rgba(0,0,0,0.5)', padding: '2px 6px', borderRadius: radius.sm, pointerEvents: 'none' },
+  mapAttribution: { position: 'absolute', bottom: 4, right: 6, fontSize: 12, color: '#fff', background: 'rgba(0,0,0,0.5)', padding: '2px 6px', borderRadius: radius.sm, pointerEvents: 'none' },
   mapFirstRoot: { position: 'fixed', inset: 0, color: colors.text.primary, background: colors.surface.base, overflow: 'hidden' },
   // zIndex 0 forces a stacking context so MapLibre's per-marker z-index
   // (applyStackMeta sets up to 30 for expanded / 25 for front avatars) stays
@@ -9732,7 +9749,7 @@ const s = {
     pointerEvents: 'auto',
   },
   fabPill: {
-    padding: '10px',
+    padding: '10px', minHeight: 44,
     minWidth: 0,
     background: 'rgba(26,26,26,0.92)', color: colorsRaw.text.primary,
     border: `1px solid ${colorsRaw.border}`, borderRadius: 999,

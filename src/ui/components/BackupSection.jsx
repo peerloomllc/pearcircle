@@ -261,7 +261,7 @@ const input = {
   width: '100%',
   padding: '12px 14px',
   background: colors.surface.input,
-  border: `1px solid ${colors.border}`,
+  border: `1px solid ${colors.edge}`,
   borderRadius: radius.md,
   color: colors.text.primary,
   fontSize: 15, fontFamily: typography.fontFamily,

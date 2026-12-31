@@ -33,6 +33,7 @@ export const colors = {
     onPrimary:  'var(--color-text-on-primary)',
   },
   border: 'var(--color-border)',
+  edge: 'var(--color-edge)', // text fields and switches that are off
   divider: 'var(--color-divider)',
 }
 
@@ -44,7 +45,7 @@ export const colorsRaw = {
   primary:     '#9FE15A',
   primaryDark: '#5BAF3A',
   accent:      '#7ec4cf',
-  error:       '#ef5350',
+  error:       '#f05a57',
   warn:        '#ffb74d',
   success:     '#7ec77a',
   surface: {
@@ -56,10 +57,11 @@ export const colorsRaw = {
   text: {
     primary:   '#f0f0f0',
     secondary: '#a0a0a0',
-    muted:     '#666666',
+    muted:     '#8d8d8d',
     onPrimary: '#0a1f23',
   },
   border: '#4d4d4d',
+  edge: '#6f6f6f',
   divider: '#2e2e2e',
 }
 

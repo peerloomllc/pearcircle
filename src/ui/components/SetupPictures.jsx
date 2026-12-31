@@ -52,7 +52,7 @@ if (typeof document !== 'undefined' && !document.getElementById('pearcircle-setu
   document.head.appendChild(styleEl)
 }
 
-const label = { fill: T2, fontSize: 11, fontFamily: 'inherit' }
+const label = { fill: T2, fontSize: 12, fontFamily: 'inherit' }
 
 function Pin ({ x, y, color, s = 1 }) {
   // A map pin whose tip is at (x, y + 16 * s).
@@ -107,7 +107,7 @@ export function SleepingShare () {
       <rect x='44' y='30' width='44' height='80' rx='8' style={{ fill: BASE, stroke: P }} strokeWidth='2' />
       <path d='M72 48 a10 10 0 1 1 -8 -13 a8 8 0 0 0 8 13 z' style={{ fill: P }} opacity='.85' />
       <text className='pcpic-z' x='92' y='34' style={{ fill: P, fontSize: 13, fontWeight: 700, fontFamily: 'inherit' }}>z</text>
-      <text className='pcpic-z pcpic-d1 pcpic-extra' x='92' y='34' style={{ fill: P, fontSize: 10, fontWeight: 700, fontFamily: 'inherit' }}>z</text>
+      <text className='pcpic-z pcpic-d1 pcpic-extra' x='92' y='34' style={{ fill: P, fontSize: 12, fontWeight: 700, fontFamily: 'inherit' }}>z</text>
       <text x='66' y='186' textAnchor='middle' style={label}>In your pocket</text>
       <line x1='110' y1='80' x2='222' y2='80' style={{ stroke: BORDER }} strokeWidth='2' strokeDasharray='3 6' />
       <circle className='pcpic-dot' cx='110' cy='80' r='5' style={{ fill: P }} />
