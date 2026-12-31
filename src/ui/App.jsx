@@ -2546,13 +2546,14 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
   const [deleteError, setDeleteError] = useState(null)
   const [menuOpen, setMenuOpen] = useState(false)
   // Lists and details lie over the pages: close them when an invite link or a
-  // notification opens one. An open question or place form stays.
+  // notification opens one. An open question or place form stays; closing the
+  // details would close the edit form too.
   useEffect(() => {
-    if (!pageOpen || document.querySelector('[data-popup][aria-labelledby]')) return
+    if (!pageOpen || editingPlace || document.querySelector('[data-popup][aria-labelledby]')) return
     setSheetOpen(null)
     setSelectedPlaceKey(null)
     setMemberSheetVisible(false)
-  }, [pageOpen])
+  }, [pageOpen, editingPlace])
   // Per-device mute set ('{circleId}:{placeId}'). Source of truth is the
   // RN shell; this is a local cache loaded on mount and updated on toggle.
   const [mutedPlaces, setMutedPlaces] = useState(() => new Set())
