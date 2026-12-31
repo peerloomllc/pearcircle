@@ -404,6 +404,8 @@ export function App () {
   // to close Settings.
   useBackHandler(useCallback(() => {
     if (!sheet) return false
+    // A place form that was open before the page lies over it and closes first.
+    if (document.querySelector('[data-popup]')) return false
     // Any sheet that stashed a returnTo (e.g. a peer's tripDetail or seeders
     // opened from Settings) restores the previous sheet so hardware/swipe back
     // mirrors the in-sheet button instead of dropping context.
