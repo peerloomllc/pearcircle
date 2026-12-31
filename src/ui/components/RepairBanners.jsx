@@ -3,6 +3,7 @@
 // 2026-07-16) so they can be rendered in jsdom without dragging maplibre in.
 import React from 'react'
 import { colors, typography, spacing, radius } from '../theme.js'
+import { Popup } from './Popup.jsx'
 
 // Top-of-map nudge when one or more circles are wedged (needsRepair) and not
 // already repairing. Primary, discoverable surface for the rebuild -- the
@@ -33,7 +34,7 @@ export function RepairBanner ({ count, circleName, onRepair, onDismiss }) {
       <div style={{ textAlign: 'center', padding: `0 ${spacing.lg}px` }}>
         <div style={{ ...typography.body, color: colors.text.primary, fontWeight: 400 }}>{headline}</div>
         <div style={{ ...typography.caption, color: colors.text.secondary, marginTop: 2, lineHeight: 1.4 }}>
-          {count > 1 ? 'Their data is stuck' : "This circle's data is stuck"}, so members' locations may be out of sync. Repairing rebuilds {count > 1 ? 'them' : 'it'} from your peers.
+          {count > 1 ? 'Their data is stuck' : "This circle's data is stuck"}, so members' locations may be out of sync. Repairing loads {count > 1 ? 'them' : 'it'} again from the other members' phones.
         </div>
         <button
           onClick={onRepair}
@@ -162,44 +163,12 @@ export function RepairConfirmModal ({ circles, onConfirm, onCancel }) {
   const single = circles.length === 1
   const name = single ? (circles[0]?.circle?.name || 'this circle') : `${circles.length} circles`
   return (
-    <div style={{
-      position: 'fixed', inset: 0, zIndex: 360,
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      background: 'rgba(0,0,0,0.7)', padding: spacing.lg,
-    }}>
-      <div style={{
-        width: '100%', maxWidth: 360,
-        background: colors.surface.card, borderRadius: radius.lg,
-        padding: spacing.lg, boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
-      }}>
-        <h2 style={{ ...typography.heading, margin: `0 0 ${spacing.base}px`, color: colors.text.primary, textAlign: 'center' }}>
-          Repair {name}?
-        </h2>
-        <p style={{ ...typography.body, color: colors.text.secondary, marginTop: 0, marginBottom: spacing.base, lineHeight: 1.5 }}>
-          This rebuilds {single ? 'the circle' : 'these circles'} from your peers to fix the stuck data. Your sharing pauses briefly and it can take a while to catch up. Your identity and history are kept.
-        </p>
-        <div style={{ display: 'flex', gap: spacing.sm, marginTop: spacing.base }}>
-          <button
-            onClick={onCancel}
-            style={{
-              flex: 1, padding: '12px', background: 'transparent',
-              color: colors.text.secondary, border: `1px solid ${colors.border}`,
-              borderRadius: radius.md, fontFamily: typography.fontFamily, fontSize: 14, cursor: 'pointer',
-            }}
-          >
-            Cancel
-          </button>
-          <button
-            onClick={onConfirm}
-            style={{
-              flex: 1, padding: '12px', background: colors.primary, color: colors.text.onPrimary,
-              border: 'none', borderRadius: radius.md, fontFamily: typography.fontFamily, fontSize: 14, fontWeight: 400, cursor: 'pointer',
-            }}
-          >
-            Repair
-          </button>
-        </div>
-      </div>
-    </div>
+    <Popup
+      title={`Repair ${name}?`}
+      text={`This loads ${single ? 'the circle' : 'these circles'} again from the other members' phones. Your sharing pauses until that is done, which can take a while. Your account and history are kept.`}
+      confirmLabel='Repair'
+      onConfirm={onConfirm}
+      onClose={onCancel}
+    />
   )
 }

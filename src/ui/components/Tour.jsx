@@ -7,7 +7,9 @@
 // clip-path), so it works everywhere. Mobile-only here, so keyboard
 // navigation is omitted vs. the PearCal original.
 
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useWindowKeys } from './Popup.jsx'
+import { useBackHandler } from '../lib/back.js'
 
 const PADDING       = 6
 const TOOLTIP_W     = 280
@@ -51,6 +53,9 @@ export function Tour ({ steps, onDone, onSkip, onStep, tokens }) {
     else setStepIdx(stepIdx + 1)
   }
   function skip () { onSkip?.() }
+  const box = useRef(null)
+  useBackHandler(() => { skip(); return true })
+  useWindowKeys(box, skip)
   function back () { if (stepIdx > 0) setStepIdx(stepIdx - 1) }
 
   if (!step) return null
@@ -98,7 +103,8 @@ export function Tour ({ steps, onDone, onSkip, onStep, tokens }) {
         <div onClick={skip} style={{ position: 'fixed', inset: 0, background: dim }} />
       )}
 
-      <div onClick={e => e.stopPropagation()} style={{
+      <div ref={box} data-popup tabIndex={-1} role='dialog' aria-modal='true' aria-label={step.title} onClick={e => e.stopPropagation()} style={{
+        outline: 'none', maxHeight: 'calc(100vh - 24px)', overflowY: 'auto', boxSizing: 'border-box',
         position: 'fixed', left: tooltipPos.left, top: tooltipPos.top,
         width: TOOLTIP_W, maxWidth: 'calc(100vw - 24px)',
         background: surf, border: '1px solid ' + border, borderRadius: 10,

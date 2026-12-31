@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { View, Text, StyleSheet, NativeModules, NativeEventEmitter, Platform, AppState, Share, BackHandler, StatusBar, PermissionsAndroid } from 'react-native'
+import { View, Text, StyleSheet, NativeModules, NativeEventEmitter, Platform, AppState, Share, BackHandler, StatusBar, PermissionsAndroid, PixelRatio, useWindowDimensions } from 'react-native'
 import { WebView } from 'react-native-webview'
 import { Worklet } from 'react-native-bare-kit'
 import b4a from 'b4a'
@@ -1104,6 +1104,11 @@ const onShouldStartLoad = (req: any) => {
   return false
 }
 
+// The text follows the phone's text size, from 100 to 140%. Android scales the page's
+// text with textZoom, iPhone with -webkit-text-size-adjust.
+const MAX_TEXT = 1.4
+const textPercent = (fontScale: number) => Math.round(Math.min(Math.max(fontScale, 1), MAX_TEXT) * 100)
+
 function buildHtml(jsBundle: string, styleUrl: string | null) {
   // Platform identifier injected before the JS bundle runs so the WebView
   // can branch on it (e.g. About page hides Support development on iOS
@@ -1114,15 +1119,17 @@ function buildHtml(jsBundle: string, styleUrl: string | null) {
   // the release app that ships to users.
   const debug = JSON.stringify(__DEV__)
   const nonce = uuid.v4()
+  const textSize = textPercent(PixelRatio.getFontScale())
   return `<!DOCTYPE html>
 <html>
   <head>
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="${pagePolicy({ script: `'nonce-${nonce}'`, styleUrl })}" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <style>
+      :root { --text-scale: ${textSize / 100}; }
       html, body, #root { height: 100%; margin: 0; padding: 0; background: #111; }
-      body { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif; }
+      body { -webkit-text-size-adjust: ${Platform.OS === 'ios' ? textSize : 100}%; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif; }
       button, input, textarea, select { font-family: inherit; }
     </style>
     <script nonce="${nonce}">window.__pearPlatform = ${platform}; window.__pearDebug = ${debug};</script>
@@ -1188,6 +1195,13 @@ export default function Index() {
   useEffect(() => {
     if (webViewLoaded.current) injectNavInset(insets.bottom)
   }, [insets.bottom])
+
+  // The text size changed while the app was open.
+  const textSize = textPercent(useWindowDimensions().fontScale)
+  useEffect(() => {
+    if (!webViewLoaded.current) return
+    webViewRef.current?.injectJavaScript(`document.documentElement.style.setProperty('--text-scale', ${textSize / 100});${Platform.OS === 'ios' ? `document.body.style.webkitTextSizeAdjust = '${textSize}%';` : ''} true;`)
+  }, [textSize])
 
   useEffect(() => {
     shellMark('shell:mount')
@@ -2179,7 +2193,7 @@ export default function Index() {
   if (!html) {
     return (
       <View style={styles.splash}>
-        <Text style={styles.splashText}>PearCircle</Text>
+        <Text style={styles.splashText} maxFontSizeMultiplier={MAX_TEXT}>PearCircle</Text>
       </View>
     )
   }
@@ -2190,6 +2204,7 @@ export default function Index() {
       <WebView
         key={webViewKey}
         ref={webViewRef}
+        textZoom={textSize}
         // baseUrl https://localhost/ rather than about:blank: the
         // WebView treats about:blank as a non-secure null-origin
         // context and denies IndexedDB (SecurityError on IDBFactory.open).
