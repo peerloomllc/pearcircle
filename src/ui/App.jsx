@@ -34,6 +34,7 @@ const APP_VERSION = appConfig?.expo?.version ?? '0.0.0'
 import { downloadRegion, estimateTilesInBbox } from './lib/regionDownload.js'
 import { STREET_STYLE_URL, MAPTILER_SIGNUP_URL, satelliteStyleUrl, isSatelliteStyle, keyFromSatelliteStyle, styleMode, validateMaptilerKey, loadSavedKey, saveKey, checkSatelliteKey, mapCredit } from './lib/mapStyles.js'
 import { addPlaceToCircles } from './lib/addPlace.js'
+import { isLocationOff, showMapWaiting } from './lib/mapWaiting.js'
 import { placeTypeOf, validPlaceType } from '../lib/placeType.js'
 
 // The shell injects window.__pearPlatform ('ios' | 'android') before this
@@ -1251,7 +1252,7 @@ function PermissionPrimingModal ({ onContinue }) {
 // because some users genuinely don't want Always — we explain it once
 // and trust them.
 function PermissionBanner ({ status, onOpenSettings, onDismiss }) {
-  const headline = status === 'denied' || status === 'restricted' || status === 'askable'
+  const headline = isLocationOff(status)
     ? 'Location turned off'
     : 'Sharing pauses when the app is closed'
   const body = status === 'askable'
@@ -2872,7 +2873,7 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
             sits at the country-level US default; dim it and label the empty
             state instead of showing a bare map. pointer-events:none keeps it
             purely visual. Clears the instant any pin appears. */}
-        {Object.keys(data.lastSeen || {}).length === 0 && !(WATCH_ONLY && circles.length === 0) && (
+        {showMapWaiting({ lastSeen: data.lastSeen, watchOnly: WATCH_ONLY, circleCount: circles.length, permissionStatus }) && (
           <div style={s.mapWaiting}>
             <span style={s.mapWaitingText}>{WATCH_ONLY ? 'Waiting for member locations…' : 'Getting your location…'}</span>
           </div>
