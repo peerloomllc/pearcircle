@@ -44,6 +44,7 @@ import com.google.android.gms.location.Priority
 class PearCircleLocationService : Service() {
 
     private lateinit var client: FusedLocationProviderClient
+    private lateinit var backendTask: BackendHeadlessTask
     private var callback: LocationCallback? = null
     private var locationManager: LocationManager? = null
     private var platformListener: LocationListener? = null
@@ -76,6 +77,7 @@ class PearCircleLocationService : Service() {
     override fun onCreate() {
         super.onCreate()
         client = LocationServices.getFusedLocationProviderClient(this)
+        backendTask = BackendHeadlessTask(application)
         running = this
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         sigMotion = sensorManager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
@@ -127,22 +129,21 @@ class PearCircleLocationService : Service() {
         }
         startLocationUpdates()
         // Boot/update resume (issue #89, proposal 2026-06-09): when started
-        // from the BootReceiver there is no Activity and therefore no React
-        // context or worklet -- location would stream into a dead bridge. Now
-        // that we are a running foreground service (foreground procstate), it
-        // is permitted to start the headless task that brings the worklet up,
-        // even on Android 12+ where a background service start would be
-        // refused. Idempotent: the JS start lock no-ops if the Activity
-        // already started the backend, so the normal app-open path (no
-        // EXTRA_FROM_BOOT) skips this and avoids spinning a redundant task.
-        // A null intent is a START_STICKY restart after the OS killed the
-        // process: the worklet died with it, so bring it back the same way.
+        // from a receiver there is no Activity and therefore no React context
+        // or worklet - location would stream into a dead bridge. Start the
+        // headless JS task directly from this service instead of a second
+        // Android Service so OEM background-service blockers (such as TCL's
+        // AppBootManager) cannot block it. Idempotent: the JS start lock
+        // no-ops if the Activity already started the backend, so the normal
+        // app-open path (no EXTRA_FROM_BOOT) skips this. A null intent is a
+        // START_STICKY restart after the OS killed the process: the worklet
+        // died with it, so bring it back the same way.
         if (intent == null || intent.getBooleanExtra(EXTRA_FROM_BOOT, false)) {
-            val started = BackendHeadlessTaskService.ensureStarted(applicationContext)
+            val started = backendTask.start()
             // Resuming after a pause, but nothing is there to send the location:
             // say so instead of showing "Sharing your location".
             if (!started && PearCircleLocationModule.instance == null && PauseEndReceiver.isOver(this)) {
-                Log.w(TAG, "pause ended, but the phone blocked the backend")
+                Log.w(TAG, "pause ended, but the backend could not start")
                 PauseEndReceiver.notifyEnded(this)
                 stopSelf(startId)
                 return START_NOT_STICKY
@@ -163,6 +164,7 @@ class PearCircleLocationService : Service() {
     }
 
     override fun onDestroy() {
+        backendTask.stop()
         removeLocationUpdates()
         handler.removeCallbacks(quietCheck)
         sigMotion?.let { sensorManager?.cancelTriggerSensor(motionListener, it) }
