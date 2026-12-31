@@ -404,6 +404,8 @@ export function App () {
   // to close Settings.
   useBackHandler(useCallback(() => {
     if (!sheet) return false
+    // A place form that was open before the page lies over it and closes first.
+    if (document.querySelector('[data-popup]')) return false
     // Any sheet that stashed a returnTo (e.g. a peer's tripDetail or seeders
     // opened from Settings) restores the previous sheet so hardware/swipe back
     // mirrors the in-sheet button instead of dropping context.
@@ -852,6 +854,7 @@ export function App () {
         onNetworkBannerDismiss={() => setNetworkBannerDismissed(true)}
         tourActive={(onboardingLoaded && onboardingComplete && tourPending && !sheet) || (!!featureTourId && !sheet)}
         onTopDark={setMapTopDark}
+        pageOpen={!!sheet}
       />
       <SheetContainer open={sheet?.name === 'settings'}>
         <ProfileView
@@ -2465,7 +2468,7 @@ function mergeCircleSnapshots (circles) {
   return { members: Array.from(memberMap.values()), lastSeen, presence, places, transitions }
 }
 
-function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUrl, showStyleButtonForTour = false, setView, setSheet, initialSelectedCircleId = null, initialFocus = null, permissionStatus = 'always', bannerDismissed = false, onPermissionBannerDismiss = () => {}, battery = { supported: null, exempt: false }, batteryBannerDismissed = false, onBatteryBannerDismiss = () => {}, onOpenBatteryAdvanced = () => {}, networkLocationOff = false, networkBannerDismissed = false, onNetworkBannerDismiss = () => {}, tourActive = false, onTopDark = () => {} }) {
+function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUrl, showStyleButtonForTour = false, setView, setSheet, initialSelectedCircleId = null, initialFocus = null, permissionStatus = 'always', bannerDismissed = false, onPermissionBannerDismiss = () => {}, battery = { supported: null, exempt: false }, batteryBannerDismissed = false, onBatteryBannerDismiss = () => {}, onOpenBatteryAdvanced = () => {}, networkLocationOff = false, networkBannerDismissed = false, onNetworkBannerDismiss = () => {}, tourActive = false, onTopDark = () => {}, pageOpen = false }) {
   const [circles, setCircles] = useState([])
   // Backup reminder (proposal 2026-10-06-owner-continuity): no backup, or
   // none in 14 days. Dismissing snoozes it for 14 days on this phone.
@@ -2544,6 +2547,15 @@ function HomeMapView ({ identity, profile, sharing, tileStyleUrl, setTileStyleUr
   const [deletingPlaceId, setDeletingPlaceId] = useState(null)             // place.id with in-flight place:delete IPC
   const [deleteError, setDeleteError] = useState(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  // Lists and details lie over the pages: close them when an invite link or a
+  // notification opens one. An open question or place form stays; closing the
+  // details would close the edit form too.
+  useEffect(() => {
+    if (!pageOpen || editingPlace || document.querySelector('[data-popup][aria-labelledby]')) return
+    setSheetOpen(null)
+    setSelectedPlaceKey(null)
+    setMemberSheetVisible(false)
+  }, [pageOpen, editingPlace])
   // Per-device mute set ('{circleId}:{placeId}'). Source of truth is the
   // RN shell; this is a local cache loaded on mount and updated on toggle.
   const [mutedPlaces, setMutedPlaces] = useState(() => new Set())
