@@ -2,7 +2,7 @@ const { spawn } = require('node:child_process')
 const path = require('node:path')
 const { EventEmitter } = require('node:events')
 
-// Spawn `bare src/bare.js --seed` and bridge JSON-newline IPC.
+// Spawn `bare src/bare.js` and bridge JSON-newline IPC.
 //
 // The mobile shell holds BareKit and pipes the same envelope; the desktop
 // host substitutes its own stdin/stdout pipes. The worklet doesn't know
@@ -11,19 +11,18 @@ const { EventEmitter } = require('node:events')
 // Lifecycle:
 //   new Worklet({ barePath, bundleEntry, dataDir })
 //   await wl.start()                       // spawns subprocess, sends init
-//   await wl.call('seeder:status', {})     // round-trips an IPC
+//   await wl.call('circles:getAll', {})    // round-trips an IPC
 //   wl.on('event', ({ name, data }) => …)  // worklet-emitted events
 //   wl.on('exit', (code) => …)             // subprocess died
 //   wl.stop()
 class Worklet extends EventEmitter {
   // initArgs: extra fields for the init call. The watch-only desktop passes
   // { mode: 'watch', label } (proposal 2026-10-18-watch-only-client).
-  constructor ({ barePath, bundleEntry, dataDir, version = null, args = ['--seed'], initArgs = { mode: 'seed' }, onLog }) {
+  constructor ({ barePath, bundleEntry, dataDir, args = [], initArgs = {}, onLog }) {
     super()
     this._barePath = barePath
     this._bundleEntry = bundleEntry
     this._dataDir = dataDir
-    this._version = version
     this._args = args
     this._initArgs = initArgs
     this._onLog = onLog || (() => {})
@@ -58,7 +57,7 @@ class Worklet extends EventEmitter {
       this.emit('error', err)
     })
 
-    this._readyP = this.call('init', { ...this._initArgs, dataDir: this._dataDir, version: this._version })
+    this._readyP = this.call('init', { ...this._initArgs, dataDir: this._dataDir })
       .then((result) => {
         this._ready = true
         this.emit('ready', result)
@@ -132,16 +131,6 @@ class Worklet extends EventEmitter {
       p.once('exit', () => { clearTimeout(t); resolve() })
       try { p.kill('SIGTERM') } catch {}
     })
-  }
-
-  // Restart the worklet subprocess in place (launcher "Restart seeder").
-  // The host process + HTTP server stay up; only the bare worklet is torn
-  // down and respawned, which re-runs init -> remount circles -> boot
-  // retention sweeps. Resolves once the new worklet has re-initialized.
-  async restart () {
-    await this.stop()
-    this._ready = false
-    return this.start()
   }
 }
 

@@ -66,8 +66,7 @@ location. The circle admits a seeder explicitly and can revoke it.
 Install [PeerLoom Seeder](https://github.com/peerloomllc/peerloom-seeder) for
 this. It runs on Linux, macOS, Windows, Umbrel and Start9 and serves every
 PeerLoom app. Running one is entirely optional; PearCircle works without it.
-The older PearCircle-only seeder in [`seeder-launcher/`](seeder-launcher/) is
-retired.
+It replaces the older PearCircle Seeder, which no longer works with PearCircle.
 
 The `pearcircle-watch` and PearCircle Watcher downloads on the releases page
 are a separate app: a watch-only map for a computer. See

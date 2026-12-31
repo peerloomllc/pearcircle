@@ -13,7 +13,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const createTestnet = require('hyperdht/testnet')
-const { Worklet } = require('../seeder-launcher/host/worklet.js')
+const { Worklet } = require('../watch-desktop/worklet.js')
 
 const MODE = process.argv[2] || 'crash'
 const FOUNDER = process.argv.includes('founder')

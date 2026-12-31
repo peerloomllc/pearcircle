@@ -4,7 +4,7 @@
 #
 #   bash watch-desktop/scripts/build-windows.sh [version]
 #
-# A cross-build that runs on Linux, like the seeder's build-windows-local.sh:
+# A cross-build that runs on Linux:
 # node.exe comes from nodejs.org, bare.exe from the bare-runtime-win32-x64 npm
 # package, the worklet is packed with `bare-pack --host win32-x64` and only
 # makensis compiles anything (Fedora: dnf install mingw32-nsis).
@@ -18,8 +18,8 @@ VERSION="${1:-0.1.0}"
 VERSION="${VERSION#v}"
 BARE_HOST=win32-x64
 NODE_VERSION="${NODE_VERSION:-22.20.0}"
-CACHE="$REPO/seeder-launcher/dist/cache"
 DIST="$WD/dist"
+CACHE="$DIST/cache"
 mkdir -p "$CACHE" "$DIST"
 
 [ -x "$REPO/node_modules/.bin/bare-pack" ] || { echo "run npm install in $REPO first" >&2; exit 1; }

@@ -8,9 +8,9 @@ test('the two built-in maps are not an own map', () => {
   for (const url of ['https://example.com/style.json', 'http://192.168.1.5:8080/style.json', 'https://tiles.openfreemap.org.example.com/x']) expect(isOwnMap(url)).toBe(true)
 })
 
-test('the page reaches the map services and GitHub only', () => {
+test('the page reaches the map services only', () => {
   const policy = pagePolicy({ script: "'nonce-1'", styleUrl: STREET_STYLE_URL })
-  expect(part(policy, 'connect-src')).toBe('connect-src https://api.github.com https://tiles.openfreemap.org https://api.maptiler.com')
+  expect(part(policy, 'connect-src')).toBe('connect-src https://tiles.openfreemap.org https://api.maptiler.com')
   expect(part(policy, 'script-src')).toBe("script-src 'nonce-1'")
   expect(policy.startsWith("default-src 'none'; ")).toBe(true)
 })
