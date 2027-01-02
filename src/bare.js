@@ -57,7 +57,7 @@ const { liveRecipientSet } = require('./lib/liveRecipients')
 const { isRemoved, someoneWasRemoved } = require('./lib/removedRows')
 const accountBackup = require('./lib/accountBackup')
 const { OWNER_V2_CAP, activeCoowners, isAuthorized, circleOwnerV2Ready, shouldAcceptCircleRow, shouldAcceptSignedRemovedRow, shouldAcceptCoownerRow } = require('./lib/ownerAuth')
-const { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, isUsablePosition, isUsablePlace, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M } = require('./lib/geofence')
+const { haversineMeters, classify, isFixUsable, applyRegionEvent, shouldSuppressRegionEvent, selectNearestRegions, regionAppendDecision, isUsablePosition, isUsablePlace, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M } = require('./lib/geofence')
 const geofencePersist = require('./lib/geofencePersist')
 const { shouldAppendLastSeen } = require('./lib/lastSeenGate')
 const {
@@ -512,6 +512,8 @@ const MOTION_STALE_MS = 10 * 60 * 1000
 // sessions; eviction is FIFO-on-overflow.
 const _emittedTransitionKeys = new Set()
 const _EMITTED_TRANSITION_MAX = 1024
+const _PERSISTED_TRANSITION_SEEN_MAX = 256
+let _lastUsableGpsFix = null
 // Cross-session freshness gate. The in-session dedup above only catches
 // re-applies within a single worklet run; on cold boot (or after force-
 // quit), the autobase indexer replays every historical transition op
@@ -3161,6 +3163,29 @@ function instrumentTripUpload (base, circleId) {
 // 2026-06-11-peer-trip-notification-freshness): the durable already-notified set
 // and the one-time baseline. Both are local-only, never replicated. The baseline
 // is stamped now on first run so a fresh install doesn't replay trip history.
+async function loadTransitionNotifyState () {
+  try {
+    const seen = await _localDb.get('transitionNotify:seen')
+    if (Array.isArray(seen?.value?.keys)) {
+      for (const k of seen.value.keys) _emittedTransitionKeys.add(k)
+    }
+  } catch (e) { console.warn('[bare] load transitionNotify:seen failed', e?.message) }
+}
+
+async function markTransitionNotified (key) {
+  if (_emittedTransitionKeys.size >= _EMITTED_TRANSITION_MAX) {
+    const arr = [..._emittedTransitionKeys]
+    _emittedTransitionKeys.clear()
+    for (let i = arr.length >> 1; i < arr.length; i++) _emittedTransitionKeys.add(arr[i])
+  }
+  _emittedTransitionKeys.add(key)
+  try {
+    let keys = [..._emittedTransitionKeys]
+    if (keys.length > _PERSISTED_TRANSITION_SEEN_MAX) keys = keys.slice(keys.length - _PERSISTED_TRANSITION_SEEN_MAX)
+    await _localDb.put('transitionNotify:seen', { keys })
+  } catch (e) { console.warn('[bare] persist transitionNotify:seen failed', e?.message) }
+}
+
 async function loadTripNotifyState () {
   try {
     const seen = await _localDb.get('tripNotify:seen')
@@ -4287,6 +4312,17 @@ async function handleRegionEvent (kind, id, ts) {
   const result = applyRegionEvent(state.lastClassification, kind)
   if (result.deduped) return { ok: true, deduped: true }
   const stamp = typeof ts === 'number' ? ts : Date.now()
+  const guard = shouldSuppressRegionEvent({
+    kind,
+    place: state,
+    lastGpsFix: _lastUsableGpsFix,
+    lastChangeTs: state.lastTransitionTs,
+    now: stamp,
+  })
+  if (guard.suppress) {
+    logGeofence('region-suppressed', placeId, kind, { reason: guard.reason })
+    return { ok: true, suppressed: true, reason: guard.reason }
+  }
   const sharing = getCircleSharing(circleId).enabled
   const base = _circleBases.get(circleId)
   const decision = regionAppendDecision({ sharing, writable: !!(base && base.writable) })
@@ -4306,6 +4342,7 @@ async function handleRegionEvent (kind, id, ts) {
   // are about to append durably. Persist so the baseline survives a
   // suspend/force-quit (proposal 2026-05-30).
   state.lastClassification = result.classification
+  state.lastTransitionTs = stamp
   // The OS region event is authoritative for this boundary; drop any half-
   // formed JS-classifier dwell candidate so it can't shortcut the next fix.
   state.geoDwell = { pending: null, count: 0 }
@@ -4334,6 +4371,7 @@ async function checkPlaceTransitions (lat, lon, accuracy, ts, battery = null, is
     logGeofence('gated', null, null, { accuracy: Math.round(accuracy) })
     return
   }
+  _lastUsableGpsFix = { lat, lon, accuracy, ts }
   for (const state of _circlePlaces.values()) {
     const base = _circleBases.get(state.circleId)
     if (!base || !base.writable) continue
@@ -4352,6 +4390,7 @@ async function checkPlaceTransitions (lat, lon, accuracy, ts, battery = null, is
       await persistClassification(state.circleId, state.placeId, result.classification, ts)
     }
     if (!result.kind) continue
+    state.lastTransitionTs = ts
     // Per-circle mute: still flip the classifier above (so a later
     // resume doesn't re-fire the entry/exit), but skip the autobase
     // append. Peers in muted circles don't see this transition.
@@ -5531,13 +5570,6 @@ async function applyCircleNodes (nodes, view, base, ownId) {
         // the event so the receiver doesn't need to round-trip back to
         // the worklet.
         if (!_emittedTransitionKeys.has(op.key)) {
-          if (_emittedTransitionKeys.size >= _EMITTED_TRANSITION_MAX) {
-            // FIFO-on-overflow: drop the oldest half. Cheap, bounded.
-            const arr = [..._emittedTransitionKeys]
-            _emittedTransitionKeys.clear()
-            for (let i = arr.length >> 1; i < arr.length; i++) _emittedTransitionKeys.add(arr[i])
-          }
-          _emittedTransitionKeys.add(op.key)
           // Cross-session freshness gate. The incoming.ts is the
           // signed timestamp at which the geofence crossing happened;
           // historical replays on cold boot carry old values and get
@@ -5553,6 +5585,7 @@ async function applyCircleNodes (nodes, view, base, ownId) {
               const placeRow = await view.get('place:' + incoming.placeId)
               const placeDeleted = !!(placeRow?.value && isDeleted(placeRow.value))
               if (!placeDeleted) {
+                await markTransitionNotified(op.key)
                 send({ event: 'transition:applied', data: {
                   circleId: shownIn,
                   transition: incoming,
@@ -7983,6 +8016,7 @@ async function init ({ dataDir, mode, label, startOver } = {}, attempt = 0) {
     const ms = row?.value?.minutes * 60_000
     if (TRIP_COOLDOWN_CHOICES_MS.includes(ms)) _tripCooldownMs = ms
   } catch {}
+  await loadTransitionNotifyState()
   await loadTripNotifyState()
 
   // Rejoin all known circle topics and mount their Autobases. Pre-existing
