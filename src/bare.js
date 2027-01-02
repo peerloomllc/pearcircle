@@ -86,6 +86,18 @@ const { newTripState, stepTrip, replayTrip, settleStaleTrip, lastActivityTs, isK
 const { nextEmittedMode, MODE_BOOT_GRACE_MS } = require('./lib/locationMode')
 const { padTripStartTs, tripApplyDecision, shouldReplicateTrip, mergeTripStreams, sharedTripValue } = require('./lib/tripWire')
 const { TRIP_RETENTION_MS, MAX_TRIPS_PER_MEMBER, tripIsExpired } = require('./lib/tripRetention')
+const {
+  isValidTripCoreKey,
+  openSelfTripCore,
+  openPeerTripCore,
+  selfTripCoreBroken,
+  buildSharedTripEntry,
+  buildDeleteTripEntry,
+  appendTripEntry,
+  scanAndCleanTripCore,
+  findTripBlockIndex,
+  allMembersAnnouncedTripCore,
+} = require('./lib/memberTrips')
 const { TRANSITION_RETENTION_MS, transitionIsExpired } = require('./lib/transitionRetention')
 const { addPause, touchesPause } = require('./lib/sharingPauses')
 const { findCircleLogs, eraseLogs, findOrphanLogs, openLocalDb, compactLocalDbIfNeeded, COMPACT_FLAG_KEY } = require('./lib/circleErase')
@@ -386,6 +398,15 @@ const _lastSeenCutoverCircles = new Set()
 const _lastSeenCutoverChecked = new Set() // circleIds looked at since launch
 const _cutoverBlockedMarked = new Set() // circleIds we've logged a cutover-blocked diagnostic for (re-armed on engage)
 let _forceAutobaseLastSeen = false
+// Per-member clearable shared-trip cores (CIR-08, proposals/2027-01-01-erase-shared-trips.md).
+const _tripSelfCores = new Map()
+const _tripSelfOpening = new Map()
+const _tripPeerCores = new Map()
+const _tripCache = new Map() // circleId -> Map<pubkeyHex, { trips, deleted }>
+const _tripCoreAnnounced = new Set()
+const _tripCutoverCircles = new Set()
+const _tripSelfBlocks = new Map() // circleId -> Map<startTs, blockIndex>
+let _forceAutobaseTrips = false
 const _degradedCircles = new Set() // circleIds whose base append/read timed out (wedged local Autobase); surfaced as needsRepair, persisted as circleDegraded:{id}, healed by nukeTip on boot / circle:repair (proposal 2026-06-03-autobase-append-hang)
 const _repairingCircles = new Set() // circleIds whose circle:repair is in flight: rebuilt but still re-syncing / awaiting writer re-admission. Surfaced as `repairing`, persisted as circleRepairing:{id}, cleared when the base is writable again
 const _repairStaged = new Set() // circleIds whose rebuild couldn't be mounted in-process (the in-app remount hangs) and is staged for the next app launch. In-memory only; surfaced as `repairStaged` so the UI asks the user to reopen the app. The OLD base stays mounted meanwhile so the circle never blanks. Retried on every foreground (proposal 2026-07-16), since the worklet outlives the UI and a swipe-away never restarts it.
@@ -1469,8 +1490,9 @@ const handlers = {
     if (encryptionKey) record.encryptionKey = encryptionKey
     if (rebuildGen) {
       record.rebuildGen = rebuildGen
-      // The same goes for our last-known position.
+      // The same goes for our last-known position and clearable trip core.
       await _localDb.put('lastknownSelfName:' + circleId, 'self:' + rebuildGen)
+      await _localDb.put('tripsSelfName:' + circleId, 'self:' + rebuildGen)
     }
     await _localDb.put('circles:joined:' + circleId, record)
 
@@ -2688,7 +2710,9 @@ const handlers = {
         continue
       }
       if (list && list.length > 0) circleTrips.push(list)
-      mark('trips:listFor:base-done', { circleId: circleId.slice(0, 8), count: list ? list.length : 0 })
+      const coreTrips = await withTimeout(readCircleTripCoreFor(circleId, pubkey), READ_TIMEOUT_MS)
+      if (coreTrips.value && coreTrips.value.length > 0) circleTrips.push(coreTrips.value)
+      mark('trips:listFor:base-done', { circleId: circleId.slice(0, 8), count: (list ? list.length : 0) + (coreTrips.value ? coreTrips.value.length : 0) })
     }
 
     mark('trips:listFor:done', { circles: circleTrips.length })
@@ -2697,24 +2721,23 @@ const handlers = {
     return { trips: mergeTripStreams({ localTrips, circleTrips, limit: MAX_TRIPS_PER_MEMBER }) }
   },
 
-  // Scan a single circle's autobase view for `trip:{pubkey}:*` rows
-  // (proposal 2026-05-10). Returns deleted-tombstone rows filtered out.
-  // Kept alongside trips:listFor for callers (Settings UI) that need a
-  // per-circle count rather than the merged view.
+  // Scan a single circle's autobase view and clearable trip core for a member.
+  // Returns deleted-tombstone rows filtered out.
   'trips:listForMember': async ({ circleId, pubkey } = {}) => {
     if (!_initialized) throw new Error('worklet not initialized')
     if (typeof circleId !== 'string') throw new Error('circleId must be a string')
     if (typeof pubkey !== 'string') throw new Error('pubkey must be a string')
     const base = _circleBases.get(circleId)
     if (!base) return { trips: [] }
-    const trips = []
+    const legacy = []
     for await (const { value } of base.view.createReadStream({
       gt: 'trip:' + pubkey + ':',
       lt: 'trip:' + pubkey + ':~',
     })) {
-      if (value && value.deleted !== true && !tripIsExpired(value, Date.now())) trips.push(value)
+      if (value && (value.deleted === true || !tripIsExpired(value, Date.now()))) legacy.push(value)
     }
-    return { trips }
+    const coreTrips = (await withTimeout(readCircleTripCoreFor(circleId, pubkey), READ_TIMEOUT_MS)).value ?? []
+    return { trips: mergeTripStreams({ circleTrips: [legacy, coreTrips] }) }
   },
 
   // Per-circle trip-sharing toggle (proposal 2026-05-10). Local-only;
@@ -2806,10 +2829,22 @@ const handlers = {
 
     if (scope === 'local' || scope === 'all') {
       await _localDb.del('trips:' + ourKey + ':' + startTs)
+      await _localDb.put(COMPACT_FLAG_KEY, { at: Date.now() }).catch(() => {})
     }
 
     let circlesTombstoned = 0
     if (scope === 'circle' || scope === 'all') {
+      let clearedAnyCore = false
+      for (const [circleId] of _circleBases) {
+        if (await deleteSelfTripInCore(circleId, ourKey, startTs)) {
+          circlesTombstoned++
+          clearedAnyCore = true
+        }
+      }
+      if (clearedAnyCore) {
+        scheduleDurabilityFlush()
+        compactStore('trip-deleted')
+      }
       const tombstone = signValue({
         pubkey: ourKey,
         startTs,
@@ -2833,15 +2868,14 @@ const handlers = {
   },
 }
 
-// Worklet-side trip retention sweep (proposal 2026-05-10 follow-up).
+// Worklet-side trip retention sweep (proposal 2026-05-10 follow-up + CIR-08).
 // Drops our own trips older than TRIP_RETENTION_MS from the local Hyperbee
-// (trips:{pubkey}:{ts}). A circle's view can only be changed by its apply pass,
-// so expired trips stay stored there and are left out when read (trips:listFor).
-// Returns counts for logging.
+// and clears expired blocks from open self and peer clearable trip cores.
 async function pruneOldTrips () {
-  if (!_initialized || !_localDb) return { localDeleted: 0 }
+  if (!_initialized || !_localDb) return { localDeleted: 0, coreBlocksCleared: 0 }
   const now = Date.now()
   let localDeleted = 0
+  let coreBlocksCleared = 0
   try {
     const toDelete = []
     for await (const { key, value } of _localDb.createReadStream({
@@ -2853,8 +2887,25 @@ async function pruneOldTrips () {
     for (const k of toDelete) {
       try { await _localDb.del(k); localDeleted++ } catch {}
     }
+    if (localDeleted > 0) await _localDb.put(COMPACT_FLAG_KEY, { at: Date.now() }).catch(() => {})
   } catch (e) { console.warn('[bare] pruneOldTrips local scan failed', e?.message) }
-  return { localDeleted }
+  const ourKey = _identity ? b4a.toString(_identity.publicKey, 'hex') : null
+  for (const [, core] of _tripSelfCores) {
+    try {
+      const res = await scanAndCleanTripCore(core, { expectedPubkey: ourKey, verifyValue, now, fetchMissing: false })
+      coreBlocksCleared += res.clearedBlocks
+    } catch {}
+  }
+  for (const [, peerMap] of _tripPeerCores) {
+    for (const [pk, core] of peerMap) {
+      try {
+        const res = await scanAndCleanTripCore(core, { expectedPubkey: pk, verifyValue, now, fetchMissing: false })
+        coreBlocksCleared += res.clearedBlocks
+      } catch {}
+    }
+  }
+  if (coreBlocksCleared > 0) compactStore('trips-pruned')
+  return { localDeleted, coreBlocksCleared }
 }
 
 // Replicate a freshly-completed trip to every per-circle autobase
@@ -3063,8 +3114,21 @@ async function replicateTripToOptedInCircles (ourKey, trip) {
     const shareOn = shouldReplicateTrip(row)
     if (touchesPause((await _localDb.get('pauses:' + circleId))?.value, trip)) { mark('trip:replicate-skip', { circleId: circleId.slice(0, 8), reason: 'paused' }); traceTrip('replicate-skip', { circle: circleId.slice(0, 8), reason: 'paused' }, true); continue }
     if (!locOn || !shareOn) { mark('trip:replicate-skip', { circleId: circleId.slice(0, 8), locOn, shareOn }); traceTrip('replicate-skip', { circle: circleId.slice(0, 8), reason: !locOn ? 'loc-off' : 'share-off' }, true); continue }
-    const ok = await safeAppend(base, { type: 'put', key, value: signedValue }, 'trip')
-    if (ok) { replicated++; instrumentTripUpload(base, circleId); traceTrip('replicate-append', { circle: circleId.slice(0, 8) }, true) }
+    let coreOk = false
+    try {
+      coreOk = await appendSelfTrip(circleId, ourKey, trip)
+      if (coreOk) await announceTripCore(circleId).catch(() => {})
+    } catch (e) {
+      mark('trip:core-write-failed', { circleId: circleId.slice(0, 8), err: e?.message })
+    }
+    let baseOk = false
+    // Dual-write to Autobase only while any visible member has not announced
+    // a clearable trip core (or while the rollback kill-switch is set).
+    if (_forceAutobaseTrips || !_tripCutoverCircles.has(circleId)) {
+      baseOk = await safeAppend(base, { type: 'put', key, value: signedValue }, 'trip')
+      if (baseOk) { instrumentTripUpload(base, circleId); traceTrip('replicate-append', { circle: circleId.slice(0, 8) }, true) }
+    }
+    if (coreOk || baseOk) replicated++
   }
   mark('trip:replicated', { circles: replicated, distanceMeters: trip.distanceMeters })
   traceTrip('replicated', { circles: replicated, distM: Math.round(trip.distanceMeters) }, true)
@@ -3207,7 +3271,7 @@ async function observePeerBattery (circleId, value) {
 // The row also holds the one-person invites we made (src/lib/inviteRows.js), so
 // every write takes them along and only one runs at a time.
 const _presenceWrites = new Map() // circleId -> the last write
-function writePresenceToCircle (circleId, state, expiresAt = null, changeInvites = (list) => list) {
+function writePresenceToCircle (circleId, state, expiresAt = null, changeInvites = (list) => list, tripCoreOverride = undefined) {
   const write = (_presenceWrites.get(circleId) || Promise.resolve()).then(async () => {
     const base = _circleBases.get(circleId)
     if (!base || !base.writable) return false
@@ -3219,6 +3283,8 @@ function writePresenceToCircle (circleId, state, expiresAt = null, changeInvites
     const open = (Array.isArray(prev?.invites) ? prev.invites : []).filter((i) => i.exp + INVITE_GRACE_MS > setAt)
     const invites = changeInvites(open)
     if (invites.length) payload.invites = invites
+    const tripCore = tripCoreOverride !== undefined ? tripCoreOverride : prev?.tripCore
+    if (isValidTripCoreKey(tripCore)) payload.tripCore = tripCore
     const value = signValue(payload, _identity.secretKey)
     return await safeAppend(base, { type: 'put', key: 'presence:' + ourKey, value }, 'presence')
   })
@@ -3385,7 +3451,10 @@ function openMoves () {
           await first.ready()
           rebuildGen = !first.writable && first.length === 0 ? Date.now() : 0
           await first.close()
-          if (rebuildGen) await _localDb.put('lastknownSelfName:' + circleId, 'self:' + rebuildGen)
+          if (rebuildGen) {
+            await _localDb.put('lastknownSelfName:' + circleId, 'self:' + rebuildGen)
+            await _localDb.put('tripsSelfName:' + circleId, 'self:' + rebuildGen)
+          }
         }
         return { base: await buildCircleAutobase(circleId, bootstrap, encryptionKey, rebuildGen), rebuildGen }
       },
@@ -3397,6 +3466,7 @@ function openMoves () {
         _circlePeers.delete(target.circleId)
         _circleEncKeys.delete(target.circleId)
         await _localDb.del('lastknownSelfName:' + target.circleId)
+        await _localDb.del('tripsSelfName:' + target.circleId)
         if (logs.length) await _localDb.put('erase:' + target.circleId, logs)
         await eraseLeftCircle(target.circleId, logs)
       },
@@ -4658,6 +4728,22 @@ async function tearDownCircleLocally (circleId) {
   _lastSeenCutoverCircles.delete(circleId)
   _lastSeenCutoverChecked.delete(circleId)
   _cutoverBlockedMarked.delete(circleId)
+  const tripSelfCore = _tripSelfCores.get(circleId)
+  if (tripSelfCore) {
+    try { await tripSelfCore.close() } catch (e) { console.warn('[bare] self trip core close failed', e?.message) }
+    _tripSelfCores.delete(circleId)
+  }
+  const tripPeerCores = _tripPeerCores.get(circleId)
+  if (tripPeerCores) {
+    for (const c of tripPeerCores.values()) {
+      try { await c.close() } catch (e) { console.warn('[bare] peer trip core close failed', e?.message) }
+    }
+    _tripPeerCores.delete(circleId)
+  }
+  _tripCache.delete(circleId)
+  _tripCoreAnnounced.delete(circleId)
+  _tripCutoverCircles.delete(circleId)
+  _tripSelfBlocks.delete(circleId)
   for (const key of Array.from(_circlePlaces.keys())) {
     if (key.startsWith(circleId + '|')) _circlePlaces.delete(key)
   }
@@ -4696,6 +4782,7 @@ async function tearDownCircleLocally (circleId) {
   await _localDb.del('invites:mine:' + circleId).catch(() => {})
   await forgetSignedMembers(circleId)
   await _localDb.del('lastknownSelfName:' + circleId).catch(() => {})
+  await _localDb.del('tripsSelfName:' + circleId).catch(() => {})
   // Saved first, so the next start finishes it if the app stops halfway.
   if (logs.length) await _localDb.put('erase:' + circleId, logs)
   await _localDb.del('circles:joined:' + circleId).catch(() => {})
@@ -4739,12 +4826,19 @@ async function circleLogs (circleId, record, base) {
     if (value?.circleId !== circleId && value?.bootstrap === record.bootstrap) return []
   }
   // Bounded, as a damaged circle can hang a read. The keys read by then count.
-  const keys = [...(_lastKnownPeerCores.get(circleId)?.values() ?? [])].map((c) => c.key)
+  const keys = [
+    ...(_lastKnownPeerCores.get(circleId)?.values() ?? []),
+    ...(_tripPeerCores.get(circleId)?.values() ?? []),
+  ].map((c) => c.key)
+  if (_tripSelfCores.get(circleId)?.key) keys.push(_tripSelfCores.get(circleId).key)
   if (base) {
     await withTimeout((async () => {
       for await (const { key } of base.system.list()) keys.push(key)
       for await (const { value } of base.view.createReadStream({ gt: 'lastknownCore:', lt: 'lastknownCore:~' })) {
         if (isWriterKey(value?.coreKey)) keys.push(value.coreKey)
+      }
+      for await (const { value } of base.view.createReadStream({ gt: 'presence:', lt: 'presence:~' })) {
+        if (isValidTripCoreKey(value?.tripCore)) keys.push(value.tripCore)
       }
     })(), READ_TIMEOUT_MS)
   }
@@ -4752,7 +4846,7 @@ async function circleLogs (circleId, record, base) {
     bootstrap: record.bootstrap,
     encryptionKey: record.encryptionKey,
     keys: [...keys],
-    namespaces: [circleNamespaceKey(circleId, record.rebuildGen), 'lastknown:' + circleId],
+    namespaces: [circleNamespaceKey(circleId, record.rebuildGen), 'lastknown:' + circleId, 'trips:' + circleId],
   }), READ_TIMEOUT_MS)
   // All or nothing: a circle with half of its logs cannot be joined again.
   if (!logs) mark('circle:erase:skipped', { circleId: circleId.slice(0, 8), err: error?.message ?? 'timeout' })
@@ -4837,6 +4931,9 @@ async function sweepOrphanLogs (localCore, joinedRecords) {
       for await (const { value } of base.view.createReadStream({ gt: 'lastknownCore:', lt: 'lastknownCore:~' })) {
         if (isWriterKey(value?.coreKey)) keys.push(value.coreKey)
       }
+      for await (const { value } of base.view.createReadStream({ gt: 'presence:', lt: 'presence:~' })) {
+        if (isValidTripCoreKey(value?.tripCore)) keys.push(value.tripCore)
+      }
     })(), READ_TIMEOUT_MS)
     if (readRes.error || readRes.timedOut) {
       mark('orphans:skipped', { reason: 'read-failed', cid: record.circleId.slice(0, 8) })
@@ -4847,7 +4944,7 @@ async function sweepOrphanLogs (localCore, joinedRecords) {
       bootstrap: record.bootstrap,
       encryptionKey: record.encryptionKey,
       keys,
-      namespaces: [circleNamespaceKey(record.circleId, rebuildGen), 'lastknown:' + record.circleId],
+      namespaces: [circleNamespaceKey(record.circleId, rebuildGen), 'lastknown:' + record.circleId, 'trips:' + record.circleId],
     }), READ_TIMEOUT_MS)
     if (!logsRes.value) {
       mark('orphans:skipped', { reason: 'find-logs-failed', cid: record.circleId.slice(0, 8) })
@@ -6452,6 +6549,213 @@ async function setForceAutobaseLastSeen (enabled) {
   return _forceAutobaseLastSeen
 }
 
+// --- Clearable per-member shared-trip cores (CIR-08) ------------------------
+
+async function ensureSelfTripCore (circleId) {
+  const core = _tripSelfCores.get(circleId)
+  if (core && !selfTripCoreBroken(core)) return core
+  let opening = _tripSelfOpening.get(circleId)
+  if (!opening) {
+    opening = openSelfTripCoreLocal(circleId, core).finally(() => _tripSelfOpening.delete(circleId))
+    _tripSelfOpening.set(circleId, opening)
+  }
+  return opening
+}
+
+async function openSelfTripCoreLocal (circleId, broken) {
+  const encKey = await circleEncKeyHex(circleId)
+  if (!encKey && await circleIsEncrypted(circleId)) {
+    mark('trip:core-refused-plaintext', { cid: circleId.slice(0, 8) })
+    return null
+  }
+  const nameKey = 'tripsSelfName:' + circleId
+  if (broken) {
+    await _localDb.put(nameKey, 'self:' + Date.now())
+    _tripSelfCores.delete(circleId)
+    _tripCoreAnnounced.delete(circleId)
+    _tripSelfBlocks.delete(circleId)
+    broken.close().catch(() => {})
+    mark('trip:self-core-replaced', { cid: circleId.slice(0, 8) })
+  }
+  const name = (await _localDb.get(nameKey))?.value
+  const core = openSelfTripCore(_store, circleId, encKey, name)
+  await core.ready()
+  _tripSelfCores.set(circleId, core)
+  return core
+}
+
+async function appendSelfTrip (circleId, ourKey, trip) {
+  const core = await ensureSelfTripCore(circleId)
+  if (!core) return false
+  const entry = signValue(buildSharedTripEntry(ourKey, trip), _identity.secretKey)
+  const { index } = await appendTripEntry(core, entry)
+  let byStart = _tripSelfBlocks.get(circleId)
+  if (!byStart) { byStart = new Map(); _tripSelfBlocks.set(circleId, byStart) }
+  byStart.set(trip.startTs, index)
+  scheduleDurabilityFlush()
+  return true
+}
+
+async function deleteSelfTripInCore (circleId, ourKey, startTs) {
+  const core = await ensureSelfTripCore(circleId)
+  if (!core || core.length === 0) return false
+  const byStart = _tripSelfBlocks.get(circleId)
+  let blockIndex = byStart?.get(startTs)
+  if (blockIndex === undefined) {
+    blockIndex = await findTripBlockIndex(core, startTs, { expectedPubkey: ourKey, verifyValue })
+  }
+  if (blockIndex === null || blockIndex === undefined) return false
+  try { await core.clear(blockIndex, blockIndex + 1) } catch {}
+  if (byStart) byStart.delete(startTs)
+  const delEntry = signValue(buildDeleteTripEntry(ourKey, startTs, blockIndex), _identity.secretKey)
+  await appendTripEntry(core, delEntry)
+  return true
+}
+
+// Announce our clearable trip core key inside `presence:{ourKey}` once per
+// writable circle (no new Autobase row kind, so older versions keep the field).
+async function announceTripCore (circleId) {
+  if (_tripCoreAnnounced.has(circleId)) return
+  const base = _circleBases.get(circleId)
+  if (!base || !base.writable) return
+  const core = await ensureSelfTripCore(circleId)
+  if (!core) return
+  const ourKey = b4a.toString(_identity.publicKey, 'hex')
+  const coreKeyHex = b4a.toString(core.key, 'hex')
+  const existing = (await base.view.get('presence:' + ourKey).catch(() => null))?.value
+  if (existing?.tripCore === coreKeyHex) { _tripCoreAnnounced.add(circleId); return }
+  const sharing = getCircleSharing(circleId)
+  const state = sharing.enabled ? 'visible' : 'muted'
+  const expiresAt = typeof sharing.expiresAt === 'number' ? sharing.expiresAt : null
+  if (await writePresenceToCircle(circleId, state, expiresAt, (list) => list, coreKeyHex)) {
+    _tripCoreAnnounced.add(circleId)
+    mark('trip:core-announced', { cid: circleId.slice(0, 8), coreKey: coreKeyHex.slice(0, 8) })
+  }
+}
+
+async function updateTripCutover (circleId, base) {
+  const wasActive = _tripCutoverCircles.has(circleId)
+  let active = false
+  if (!_forceAutobaseTrips) {
+    try {
+      const members = await circleVisibleMemberPubkeys(base.people)
+      const announced = new Set()
+      for await (const { key, value } of base.view.createReadStream({ gt: 'presence:', lt: 'presence:~' })) {
+        if (isValidTripCoreKey(value?.tripCore)) announced.add(key.slice('presence:'.length))
+      }
+      active = allMembersAnnouncedTripCore(members, announced)
+    } catch (e) {
+      console.warn('[bare] updateTripCutover failed', circleId, e?.message)
+      active = false
+    }
+  }
+  if (active === wasActive) return
+  if (active) {
+    _tripCutoverCircles.add(circleId)
+    mark('trip:cutover', { cid: circleId.slice(0, 8) })
+  } else {
+    _tripCutoverCircles.delete(circleId)
+    mark('trip:cutover-reverted', { cid: circleId.slice(0, 8) })
+  }
+}
+
+async function maybeNotifyPeerTrip (circleId, base, v) {
+  try {
+    const ourKeyHex = _identity && b4a.toString(_identity.publicKey, 'hex')
+    const shownIn = _moves ? _moves.noticeFor(circleId, v?.pubkey) : circleId
+    if (
+      !shownIn || !v || v.deleted === true ||
+      typeof v.pubkey !== 'string' ||
+      typeof v.endTs !== 'number' ||
+      typeof v.distanceMeters !== 'number' ||
+      v.pubkey === ourKeyHex
+    ) return
+    const author = v.pubkey
+    const opKey = 'trip:' + author + ':' + padTripStartTs(v.startTs)
+    const lagMs = Date.now() - v.endTs
+    const fresh = lagMs <= PEER_TRIP_FRESHNESS_MS
+    const afterBaseline = typeof _tripNotifyBaseline !== 'number' || v.endTs >= _tripNotifyBaseline
+    const notFuture = v.endTs <= Date.now() + FUTURE_TS_TOLERANCE_MS
+    const meetsThreshold =
+      v.distanceMeters >= PEER_TRIP_MIN_DISTANCE_M ||
+      (typeof v.durationMs === 'number' && v.durationMs >= PEER_TRIP_MIN_DURATION_MS)
+    const already = _emittedPeerTripKeys.has(opKey)
+    if (!(_tripNotificationsEnabled && fresh && afterBaseline && notFuture && meetsThreshold && !already)) return
+    await markTripNotified(opKey)
+    const memberRow = await base.people.get('member:' + author).catch(() => null)
+    send({
+      event: 'peerTrip:completed',
+      data: {
+        circleId: shownIn,
+        authorPubkey: author,
+        displayName: shownText(memberRow?.value?.displayName) || author.slice(0, 8),
+        distanceMeters: v.distanceMeters,
+        durationMs: typeof v.durationMs === 'number' ? v.durationMs : null,
+        startTs: v.startTs,
+        endTs: v.endTs,
+      },
+    })
+  } catch (e) {
+    console.warn('[bare] peer trip core notify failed', e?.message)
+  }
+}
+
+async function refreshPeerTrips (circleId, onlyPubkey = null) {
+  const base = _circleBases.get(circleId)
+  if (!base) return
+  const ourKey = b4a.toString(_identity.publicKey, 'hex')
+  const encKey = await circleEncKeyHex(circleId)
+  let peerCores = _tripPeerCores.get(circleId)
+  if (!peerCores) { peerCores = new Map(); _tripPeerCores.set(circleId, peerCores) }
+  let cache = _tripCache.get(circleId)
+  if (!cache) { cache = new Map(); _tripCache.set(circleId, cache) }
+
+  let clearedTotal = 0
+  for await (const { key, value } of base.view.createReadStream({ gt: 'presence:', lt: 'presence:~' })) {
+    const pubkey = key.slice('presence:'.length)
+    if (pubkey === ourKey) continue
+    if (onlyPubkey && pubkey !== onlyPubkey) continue
+    if (!isValidTripCoreKey(value?.tripCore)) continue
+    let core = peerCores.get(pubkey)
+    if (core && core.key && b4a.toString(core.key, 'hex') !== value.tripCore) {
+      core.close().catch(() => {})
+      core = null
+    }
+    if (!core) {
+      core = openPeerTripCore(_store, value.tripCore, encKey)
+      peerCores.set(pubkey, core)
+    }
+    try {
+      await core.ready()
+      await core.update({ wait: false }).catch(() => {})
+      const res = await scanAndCleanTripCore(core, { expectedPubkey: pubkey, verifyValue, now: Date.now() })
+      clearedTotal += res.clearedBlocks
+      const deleted = [...res.deletedStartTs].map((startTs) => ({ pubkey, startTs, deleted: true }))
+      cache.set(pubkey, { trips: res.trips, deleted })
+      for (const t of res.trips) await maybeNotifyPeerTrip(circleId, base, t)
+    } catch {}
+  }
+  if (clearedTotal > 0) {
+    mark('trip:peer-cleared', { cid: circleId.slice(0, 8), cleared: clearedTotal })
+    compactStore('trip-cleared')
+  }
+}
+
+async function readCircleTripCoreFor (circleId, pubkey) {
+  const ourKey = b4a.toString(_identity.publicKey, 'hex')
+  if (pubkey === ourKey) {
+    const core = await ensureSelfTripCore(circleId)
+    if (!core) return []
+    const res = await scanAndCleanTripCore(core, { expectedPubkey: ourKey, verifyValue, now: Date.now(), fetchMissing: false })
+    if (res.clearedBlocks > 0) compactStore('trips-pruned')
+    const deleted = [...res.deletedStartTs].map((startTs) => ({ pubkey: ourKey, startTs, deleted: true }))
+    return [...res.trips, ...deleted]
+  }
+  await refreshPeerTrips(circleId, pubkey).catch(() => {})
+  const entry = _tripCache.get(circleId)?.get(pubkey)
+  return entry ? [...entry.trips, ...entry.deleted] : []
+}
+
 // Register a protomux pair() notify on every conn so an OPEN frame
 // from a peer for ANY circle id we know about gets a matching
 // channel created lazily. Protomux behavior: when a remote opens a
@@ -7650,8 +7954,9 @@ async function init ({ dataDir, mode, label, startOver } = {}, attempt = 0) {
       // before a peer shows up. Each self-guards / skips fast when already done.
       autoAppendMemberRow(circleId).catch(() => {})
       autoAppendSelfLastSeen(circleId).catch(() => {})
-      // Publish our last-known core key once (idempotent, proposal 2026-06-04 2a).
+      // Publish our last-known and clearable trip core keys once (idempotent).
       announceLastKnownCore(circleId).catch(() => {})
+      announceTripCore(circleId).catch(() => {})
       restoreSkippedRows(circleId, base).catch((e) => console.warn('[bare] skipped rows check failed', e?.message))
       // Append any crossing that was detected while the writer wasn't ready
       // (native region wake before the autobase finished opening/rebuilding).
@@ -7665,9 +7970,9 @@ async function init ({ dataDir, mode, label, startOver } = {}, attempt = 0) {
       } else if (!base.writable) {
         _regionsPushedForWriter.delete(circleId)
       }
-      // Recompute the phase-2 lastSeen-write cutover (slice 3). Cheap two-range
-      // view read; its inputs only move via apply or our own announce above.
+      // Recompute the phase-2 lastSeen-write and trip-core cutovers.
       updateLastSeenCutover(circleId, base).catch(() => {})
+      updateTripCutover(circleId, base).catch(() => {})
       // Peer-dependent convergence work: a view scan + opening peer cores +
       // background tip fetches. All no-ops
       // without a live peer, so skip the whole block for circles with none
@@ -7676,6 +7981,7 @@ async function init ({ dataDir, mode, label, startOver } = {}, attempt = 0) {
       // refreshPeerLastKnown on every snapshot while the UI is open.
       if (_circlePeers.get(circleId)?.size > 0) {
         refreshPeerLastKnown(circleId).catch(() => {})
+        refreshPeerTrips(circleId).catch(() => {})
       }
     }
   }, 5000)
