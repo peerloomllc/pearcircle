@@ -88,7 +88,7 @@ const { padTripStartTs, tripApplyDecision, shouldReplicateTrip, mergeTripStreams
 const { TRIP_RETENTION_MS, MAX_TRIPS_PER_MEMBER, tripIsExpired } = require('./lib/tripRetention')
 const { TRANSITION_RETENTION_MS, transitionIsExpired } = require('./lib/transitionRetention')
 const { addPause, touchesPause } = require('./lib/sharingPauses')
-const { findCircleLogs, eraseLogs } = require('./lib/circleErase')
+const { findCircleLogs, eraseLogs, findOrphanLogs, openLocalDb, compactLocalDbIfNeeded, COMPACT_FLAG_KEY } = require('./lib/circleErase')
 const { RELAY_PUBLIC_KEY, relayThroughFor, relayingDht, lastDirectFailure, relayDialCount } = require('./lib/relay')
 const { createLookAgain } = require('./lib/lookAgain')
 
@@ -4759,11 +4759,110 @@ async function eraseLeftCircle (circleId, logs) {
   if (!logs.length) return
   const work = eraseLogs(_store, logs).then(async (erased) => {
     await _localDb.del('erase:' + circleId)
+    await _localDb.put(COMPACT_FLAG_KEY, { at: Date.now() }).catch(() => {})
     mark('circle:erased', { circleId: circleId.slice(0, 8), erased })
     compactStore('circle-erased')
   })
   const { error, timedOut } = await withTimeout(work, READ_TIMEOUT_MS)
   if (error || timedOut) mark('circle:erase:unfinished', { circleId: circleId.slice(0, 8), err: error?.message ?? 'timeout' })
+}
+
+// Erase logs left on disk by circles left before PR #332 or old repair
+// generations. Runs during boot after all current circles mount and before any
+// swarm topics are joined so incoming replication cannot race the allowlist.
+// Aborts without deleting anything if any circle is unmounted, moving,
+// degraded, repairing or unreadable.
+async function sweepOrphanLogs (localCore, joinedRecords) {
+  if (_degradedCircles.size || _repairingCircles.size) {
+    mark('orphans:skipped', { reason: 'degraded-or-repairing' })
+    return
+  }
+  for await (const _ of _localDb.createReadStream({ gt: 'erase:', lt: 'erase:~', limit: 1 })) {
+    mark('orphans:skipped', { reason: 'erase-pending' })
+    return
+  }
+  for await (const _ of _localDb.createReadStream({ gt: 'moves:job:', lt: 'moves:job:~', limit: 1 })) {
+    mark('orphans:skipped', { reason: 'move-job' })
+    return
+  }
+
+  const { discoveryKey } = require('hypercore-crypto')
+  const keep = new Set()
+  const addKey = (k) => {
+    if (!k) return
+    const buf = typeof k === 'string' ? b4a.from(k, 'hex') : k
+    keep.add(b4a.toString(discoveryKey(buf), 'hex'))
+  }
+  keep.add(b4a.toString(localCore.discoveryKey, 'hex'))
+
+  for await (const { value } of _localDb.createReadStream({ gt: LEAVING, lt: LEAVING + '~' })) {
+    if (!isWriterKey(value?.key)) {
+      mark('orphans:skipped', { reason: 'bad-leaving-row' })
+      return
+    }
+    addKey(value.key)
+  }
+
+  for (const record of joinedRecords) {
+    if (!record?.circleId || !record.bootstrap || record.moving) {
+      mark('orphans:skipped', { reason: 'incomplete-or-moving', cid: record?.circleId?.slice(0, 8) })
+      return
+    }
+    const base = record.movedTo ? _oldBases.get(record.circleId) : _circleBases.get(record.circleId)
+    if (!base) {
+      mark('orphans:skipped', { reason: 'unmounted-circle', cid: record.circleId.slice(0, 8) })
+      return
+    }
+    const keys = []
+    const pushKey = (k) => { if (k) keys.push(k) }
+    pushKey(base.key)
+    pushKey(base.local?.key)
+    pushKey(base.core?.key)
+    pushKey(base.system?.core?.key)
+    pushKey(base.view?.core?.key)
+    for (const w of (base.activeWriters || [])) pushKey(w?.core?.key)
+    if (base.writers) {
+      for (const w of (typeof base.writers.values === 'function' ? base.writers.values() : base.writers)) {
+        pushKey(w?.core?.key)
+      }
+    }
+    const readRes = await withTimeout((async () => {
+      for await (const { key } of base.system.list()) keys.push(key)
+      for await (const { value } of base.view.createReadStream({ gt: 'lastknownCore:', lt: 'lastknownCore:~' })) {
+        if (isWriterKey(value?.coreKey)) keys.push(value.coreKey)
+      }
+    })(), READ_TIMEOUT_MS)
+    if (readRes.error || readRes.timedOut) {
+      mark('orphans:skipped', { reason: 'read-failed', cid: record.circleId.slice(0, 8) })
+      return
+    }
+    const rebuildGen = typeof record.rebuildGen === 'number' ? record.rebuildGen : 0
+    const logsRes = await withTimeout(findCircleLogs(_store, {
+      bootstrap: record.bootstrap,
+      encryptionKey: record.encryptionKey,
+      keys,
+      namespaces: [circleNamespaceKey(record.circleId, rebuildGen), 'lastknown:' + record.circleId],
+    }), READ_TIMEOUT_MS)
+    if (!logsRes.value) {
+      mark('orphans:skipped', { reason: 'find-logs-failed', cid: record.circleId.slice(0, 8) })
+      return
+    }
+    for (const dk of logsRes.value) keep.add(dk)
+  }
+
+  const orphansRes = await withTimeout(findOrphanLogs(_store, keep), READ_TIMEOUT_MS)
+  if (!orphansRes.value) {
+    mark('orphans:skipped', { reason: 'list-failed' })
+    return
+  }
+  const orphans = orphansRes.value
+  if (!orphans.length) return
+  const work = eraseLogs(_store, orphans).then((erased) => {
+    mark('orphans:erased', { count: erased, total: orphans.length })
+    compactStore('orphans-erased')
+  })
+  const { error, timedOut } = await withTimeout(work, READ_TIMEOUT_MS)
+  if (error || timedOut) mark('orphans:unfinished', { err: error?.message ?? 'timeout' })
 }
 
 // Autobase hooks. The view is a Hyperbee on a sub-core named 'view'; apply
@@ -7214,14 +7313,28 @@ async function init ({ dataDir, mode, label, startOver } = {}, attempt = 0) {
   // Schedule the periodic dead-SST reclaim (delayed boot pass + daily).
   startStoreCompactTimer()
 
-  const localCore = _store.get({ name: 'local' })
-  await localCore.ready()
-  _localDb = new Hyperbee(localCore, { keyEncoding: 'utf-8', valueEncoding: 'json' })
-  await _localDb.ready()
+  let { core: localCore, db: localDb, recovered: localRecovered } = await openLocalDb(_store)
+  _localDb = localDb
 
   // Circles whose erasing the app did not finish, before anything opens a log.
   for await (const { key, value } of _localDb.createReadStream({ gt: 'erase:', lt: 'erase:~' })) {
     await eraseLeftCircle(key.slice('erase:'.length), value)
+  }
+
+  // Clear old row versions from `local` before opening circles or peers.
+  try {
+    const compacted = await compactLocalDbIfNeeded(_store, localCore, _localDb)
+    localCore = compacted.core
+    _localDb = compacted.db
+    if (localRecovered || compacted.compacted) {
+      mark('localdb:compacted', { rows: compacted.rows, before: compacted.before, after: compacted.after, recovered: localRecovered })
+      compactStore('localdb-compacted')
+    }
+  } catch (e) {
+    console.warn('[bare] local db compact failed:', e?.message)
+    const fallback = await openLocalDb(_store)
+    localCore = fallback.core
+    _localDb = fallback.db
   }
 
   const stored = await _localDb.get('identity')
@@ -7342,11 +7455,13 @@ async function init ({ dataDir, mode, label, startOver } = {}, attempt = 0) {
   // and their Autobases reopened on every boot. Mount at the record's
   // rebuildGen so a previously-repaired circle opens its fresh namespace, not
   // the orphaned corrupt one.
+  const joinedRecords = []
   for await (const { value } of _localDb.createReadStream({
     gt: 'circles:joined:',
     lt: 'circles:joined:~',
   })) {
     if (!value || !value.circleId) continue
+    joinedRecords.push(value)
     if (value.bootstrap) {
       const rebuildGen = typeof value.rebuildGen === 'number' ? value.rebuildGen : 0
       try {
@@ -7358,6 +7473,9 @@ async function init ({ dataDir, mode, label, startOver } = {}, attempt = 0) {
         console.warn('[bare] failed to mount circle', value.circleId, e?.message)
       }
     }
+  }
+  await sweepOrphanLogs(localCore, joinedRecords)
+  for (const value of joinedRecords) {
     if (value.circleKey) joinCircleTopic(value.circleId, value.circleKey)
   }
   await _moves.start()

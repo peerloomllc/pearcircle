@@ -16,6 +16,7 @@
 // Requests from paired devices after pairing, on `peerloom/seeder/1`:
 //   { t: 'drop', bootstrap, afterMs }  ->  { t: 'ok', due } | { t: 'no', reason }
 //   { t: 'keep', bootstrap }           ->  { t: 'ok', cancelled }
+//   { t: 'newest', bootstrap, cores }  ->  { t: 'ok', count } | { t: 'no', reason }
 //   { t: 'keyring-put', rec }            paired devices  ->  { t: 'ok', seq }
 //   { t: 'keyring-get', locator }        anyone          ->  { t: 'ok', rec | null }
 //   { t: 'keyring-claim', locator, sig } anyone          ->  { t: 'ok', paired: true }
