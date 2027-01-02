@@ -14,9 +14,12 @@
 // any space is sent.
 //
 // Requests from paired devices after pairing, on `peerloom/seeder/1`:
-//   { t: 'drop', bootstrap, afterMs }  ->  { t: 'ok', due } | { t: 'no', reason }
-//   { t: 'keep', bootstrap }           ->  { t: 'ok', cancelled }
-//   { t: 'newest', bootstrap, cores }  ->  { t: 'ok', count } | { t: 'no', reason }
+//   { t: 'drop', bootstrap, afterMs }            ->  { t: 'ok', due } | { t: 'no', reason }
+//   { t: 'keep', bootstrap }                     ->  { t: 'ok', cancelled }
+//   { t: 'retain', bootstrap, days }             ->  { t: 'ok', days } | { t: 'no', reason }
+//   { t: 'retain-cores', bootstrap, cores, days }->  { t: 'ok', count } | { t: 'no', reason }
+//   { t: 'newest', bootstrap, cores }            ->  { t: 'ok', count } | { t: 'no', reason }
+//   { t: 'clear-blocks', bootstrap, core, blocks, sig? } -> { t: 'ok', cleared } | { t: 'no', reason }
 //   { t: 'keyring-put', rec }            paired devices  ->  { t: 'ok', seq }
 //   { t: 'keyring-get', locator }        anyone          ->  { t: 'ok', rec | null }
 //   { t: 'keyring-claim', locator, sig } anyone          ->  { t: 'ok', paired: true }
@@ -88,4 +91,73 @@ function cleanLabel (app) {
   return s || null
 }
 
-module.exports = { NAMES, PAIR_WINDOW_MS, DROP_MAX_MS, DROP_GRACE_MS, APP_LABEL_MAX, namesOf, pairTopic, seederLink, parseSeederLink, cleanLabel }
+const CLEAR_BLOCKS_NS = 'peerloom/seeder/clear-blocks/1'
+const HEX_KEY_RE = /^[0-9a-f]{64}$/
+const HEX_SIG_RE = /^[0-9a-f]{128}$/
+const CLEAR_BLOCKS_MAX = 256
+
+function normalizeClearBlocks (blocks) {
+  if (!Array.isArray(blocks) || !blocks.length || blocks.length > CLEAR_BLOCKS_MAX) return null
+  const set = new Set()
+  for (const idx of blocks) {
+    if (!Number.isSafeInteger(idx) || idx < 0) return null
+    set.add(idx)
+  }
+  return [...set].sort((a, b) => a - b)
+}
+
+function clearBlocksMessage (seederKey, bootstrap, core, sortedBlocks) {
+  return b4a.concat([
+    b4a.from(CLEAR_BLOCKS_NS),
+    b4a.from(seederKey, 'hex'),
+    b4a.from(bootstrap, 'hex'),
+    b4a.from(core, 'hex'),
+    b4a.from(JSON.stringify(sortedBlocks))
+  ])
+}
+
+// Sign a `clear-blocks` request with the Hypercore writer key so an unpaired
+// circle member can clear their own deleted block on a circle's seeder.
+function signClearBlocks ({ secretKey, seederKey, bootstrap, core, blocks }) {
+  const sorted = normalizeClearBlocks(blocks)
+  if (!secretKey || !sorted || !HEX_KEY_RE.test(seederKey) || !HEX_KEY_RE.test(bootstrap) || !HEX_KEY_RE.test(core)) return null
+  const sig = b4a.alloc(sodium.crypto_sign_BYTES)
+  sodium.crypto_sign_detached(sig, clearBlocksMessage(seederKey, bootstrap, core, sorted), secretKey)
+  return b4a.toString(sig, 'hex')
+}
+
+function verifyClearBlocks ({ sig, publicKey, seederKey, bootstrap, core, blocks }) {
+  const sorted = normalizeClearBlocks(blocks)
+  const signerKey = publicKey || core
+  if (!sorted || typeof sig !== 'string' || !HEX_SIG_RE.test(sig)) return false
+  if (typeof signerKey !== 'string' || !HEX_KEY_RE.test(signerKey)) return false
+  if (typeof seederKey !== 'string' || !HEX_KEY_RE.test(seederKey)) return false
+  if (typeof bootstrap !== 'string' || !HEX_KEY_RE.test(bootstrap)) return false
+  if (typeof core !== 'string' || !HEX_KEY_RE.test(core)) return false
+  try {
+    return sodium.crypto_sign_verify_detached(
+      b4a.from(sig, 'hex'),
+      clearBlocksMessage(seederKey, bootstrap, core, sorted),
+      b4a.from(signerKey, 'hex')
+    )
+  } catch {
+    return false
+  }
+}
+
+module.exports = {
+  NAMES,
+  PAIR_WINDOW_MS,
+  DROP_MAX_MS,
+  DROP_GRACE_MS,
+  APP_LABEL_MAX,
+  CLEAR_BLOCKS_MAX,
+  namesOf,
+  pairTopic,
+  seederLink,
+  parseSeederLink,
+  cleanLabel,
+  normalizeClearBlocks,
+  signClearBlocks,
+  verifyClearBlocks
+}
