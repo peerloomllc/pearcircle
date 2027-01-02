@@ -262,3 +262,31 @@ test('cutover gate, key validation, selfCoreBroken and circleErase integration',
     await t.cleanup()
   }
 })
+
+test('scanAndCleanTripCore stops remote fetching after consecutive misses on a cleared prefix', async () => {
+  const kp = generateKeypair()
+  const pk = b4a.toString(kp.publicKey, 'hex')
+  const recent = signValue(buildSharedTripEntry(pk, makeTrip(NOW - 3600 * 1000, 40.1)), kp.secretKey)
+  const fetched = []
+  const fakeCore = {
+    length: 10,
+    ready: async () => {},
+    has: async (i) => i === 9,
+    get: async (i, opts) => {
+      if (i === 9) return b4a.from(JSON.stringify(recent))
+      fetched.push(i)
+      if (opts && opts.wait) return null
+      return null
+    },
+    clear: async () => {},
+  }
+  const res = await scanAndCleanTripCore(fakeCore, {
+    expectedPubkey: pk,
+    verifyValue,
+    now: NOW,
+    fetchTimeoutMs: 50,
+    maxConsecutiveMisses: 2,
+  })
+  expect(res.trips).toHaveLength(1)
+  expect(fetched).toEqual([8, 7])
+})

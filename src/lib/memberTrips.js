@@ -86,7 +86,8 @@ function isValidEntry (entry, expectedPubkey, verifyValue, now) {
 
 // Scan backward from the tip of a trip core, clearing any deleted or expired
 // blocks on disk and skipping download of blocks already named by a signed
-// delete entry.
+// delete entry. Stops remote fetching after `maxConsecutiveMisses` unavailable
+// blocks so a seeder's cleared 7-day prefix never stalls catch-up.
 async function scanAndCleanTripCore (core, {
   expectedPubkey = null,
   verifyValue = null,
@@ -95,6 +96,7 @@ async function scanAndCleanTripCore (core, {
   maxScan = DEFAULT_MAX_SCAN,
   fetchMissing = true,
   fetchTimeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  maxConsecutiveMisses = 2,
 } = {}) {
   await core.ready()
   const trips = []
@@ -103,10 +105,12 @@ async function scanAndCleanTripCore (core, {
   const blockByStartTs = new Map()
   let clearedBlocks = 0
 
-  if (core.length === 0) return { trips, deletedStartTs, clearedBlocks, blockByStartTs }
+  if (core.length === 0) return { trips, deletedStartTs, deletedBlockIndices: deletedIndices, clearedBlocks, blockByStartTs }
 
   const minIdx = Math.max(0, core.length - maxScan)
   let expiredCutoff = -1
+  let consecutiveMisses = 0
+  let stopRemote = false
 
   for (let i = core.length - 1; i >= minIdx; i--) {
     if (deletedIndices.has(i)) {
@@ -120,10 +124,21 @@ async function scanAndCleanTripCore (core, {
     let block = null
     if (local) {
       block = await core.get(i, { wait: false }).catch(() => null)
-    } else if (fetchMissing) {
+    } else if (fetchMissing && !stopRemote) {
       block = await core.get(i, { wait: true, timeout: fetchTimeoutMs }).catch(() => null)
+      if (!block) {
+        consecutiveMisses++
+        if (consecutiveMisses >= maxConsecutiveMisses) {
+          stopRemote = true
+          expiredCutoff = i
+          break
+        }
+      } else {
+        consecutiveMisses = 0
+      }
     }
     if (!block) continue
+    if (local) consecutiveMisses = 0
 
     const entry = parseEntry(block)
     if (!isValidEntry(entry, expectedPubkey, verifyValue, now)) continue
@@ -171,7 +186,7 @@ async function scanAndCleanTripCore (core, {
     }
   }
 
-  return { trips, deletedStartTs, clearedBlocks, blockByStartTs }
+  return { trips, deletedStartTs, deletedBlockIndices: deletedIndices, clearedBlocks, blockByStartTs }
 }
 
 // Find the block index for a given startTs in our own trip core (for deletes

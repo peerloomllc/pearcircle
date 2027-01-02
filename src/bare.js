@@ -47,7 +47,7 @@ const Protomux = require('protomux')
 const { signValue, verifyValue, verifyValueWithSigner } = require('./lib/sign')
 const { shouldAcceptSeederRow } = require('./lib/seederApply')
 const plsClient = require('./peerloom-seeder/client.js')
-const { DROP_GRACE_MS: PLS_DROP_GRACE_MS } = require('./peerloom-seeder/protocol.js')
+const { DROP_GRACE_MS: PLS_DROP_GRACE_MS, signClearBlocks: plsSignClearBlocks } = require('./peerloom-seeder/protocol.js')
 const plsRecord = require('./lib/peerloomSeeder')
 const { shouldAcceptSupersede, supersedePendingNext } = require('./lib/supersedeApply')
 const { circleIsDeleted, memberHiddenByLeft, memberHiddenByRemoved, shouldAcceptRemovedRow, shouldRecoverFromTombstone } = require('./lib/circleFilter')
@@ -909,7 +909,7 @@ const handlers = {
     // while backgrounded is shed before the user looks at the map (proposal
     // 2026-06-01).
     if (_appForeground) probeConnections('foreground')
-    if (_appForeground && _plsPeering) { _plsPosRetryAt.clear(); plsPull() }
+    if (_appForeground && _plsPeering) { _plsPosRetryAt.clear(); _plsTripsRetryAt.clear(); plsPull() }
     // Backgrounding is the most likely moment just before the OS kills or the
     // user swipes the app away, so flush the WAL now to keep the next cold
     // start's replay small (store maintenance). Fire-and-forget: never block
@@ -4759,6 +4759,15 @@ async function tearDownCircleLocally (circleId) {
   for (const key of Array.from(_plsPosRetryAt.keys())) {
     if (key.startsWith(circleId + ':')) _plsPosRetryAt.delete(key)
   }
+  for (const key of Array.from(_plsTrips.keys())) {
+    if (key.startsWith(circleId + ':')) _plsTrips.delete(key)
+  }
+  for (const key of Array.from(_plsTripsRetryAt.keys())) {
+    if (key.startsWith(circleId + ':')) _plsTripsRetryAt.delete(key)
+  }
+  for (const key of Array.from(_plsTripsCleared.keys())) {
+    if (key.startsWith(circleId + ':')) _plsTripsCleared.delete(key)
+  }
   _regionsPushedForWriter.delete(circleId)
   _liveRecipients.delete(circleId)
   _watchStatus.delete(circleId)
@@ -6609,6 +6618,9 @@ async function deleteSelfTripInCore (circleId, ourKey, startTs) {
   if (byStart) byStart.delete(startTs)
   const delEntry = signValue(buildDeleteTripEntry(ourKey, startTs, blockIndex), _identity.secretKey)
   await appendTripEntry(core, delEntry)
+  if (core.key) {
+    plsClearTripBlocks(circleId, b4a.toString(core.key, 'hex'), [blockIndex], core.keyPair?.secretKey || null).catch(() => {})
+  }
   return true
 }
 
@@ -6732,6 +6744,9 @@ async function refreshPeerTrips (circleId, onlyPubkey = null) {
       clearedTotal += res.clearedBlocks
       const deleted = [...res.deletedStartTs].map((startTs) => ({ pubkey, startTs, deleted: true }))
       cache.set(pubkey, { trips: res.trips, deleted })
+      if (res.deletedBlockIndices && res.deletedBlockIndices.size > 0 && core.key) {
+        plsClearTripBlocks(circleId, b4a.toString(core.key, 'hex'), [...res.deletedBlockIndices]).catch(() => {})
+      }
       for (const t of res.trips) await maybeNotifyPeerTrip(circleId, base, t)
     } catch {}
   }
@@ -6827,12 +6842,17 @@ let _plsFreshTimer = null
 let _plsSweeping = null
 let _plsAgain = null
 let _plsPulling = null
+const PLS_TRIPS_RETAIN_DAYS = 7
 let _plsPosInFlight = null
+let _plsTripsInFlight = null
 let _plsFreshInFlight = false
 const _plsRegistered = new Map() // circleId -> base key + sorted seeder keys
 const _plsRetained = new Set() // seederKey + ':' + base key, retain sent this run
 const _plsPos = new Map() // circleId + ':' + seederKey -> base key + sorted core keys sent after ok
 const _plsPosRetryAt = new Map() // circleId + ':' + seederKey -> retry timestamp after failure
+const _plsTrips = new Map() // circleId + ':' + seederKey -> base key + sorted trip core keys sent after ok
+const _plsTripsRetryAt = new Map() // circleId + ':' + seederKey -> retry timestamp after failure
+const _plsTripsCleared = new Map() // circleId + ':' + seederKey + ':' + coreHex -> Set<number>
 
 async function plsKeyPair () {
   if (_plsKeyPair) return _plsKeyPair
@@ -6897,6 +6917,8 @@ async function plsSweepAll () {
     _plsRegistered.clear()
     _plsPos.clear()
     _plsPosRetryAt.clear()
+    _plsTrips.clear()
+    _plsTripsRetryAt.clear()
     await old.close().catch(() => {})
   }
   for (const [circleId, { keys, id }] of wanted) {
@@ -6910,6 +6932,7 @@ async function plsSweepAll () {
     plsPull()
   }
   plsPositions()
+  plsTrips()
 }
 
 // Ask each seeder this phone paired with to keep only the last
@@ -6991,6 +7014,102 @@ function plsPositions () {
   return _plsPosInFlight
 }
 
+// Ask paired seeders to keep only 7 days of each circle's clearable trip logs
+// before uploading them. Older seeders refuse `retain-cores` and get no trip
+// logs so routes are never held for 90 days.
+async function plsTripsAll () {
+  const peering = _plsPeering
+  if (!peering || !_swarm) return
+  const keyPair = await plsKeyPair()
+  const asker = plsClient.createAsker({
+    dht: () => plsDht(),
+    keyPair,
+    openSocket: (k) => _plsPeering?.blindPeers?.get(k)?.socket || null
+  })
+  for (const [circleId, base] of Array.from(_circleBases.entries())) {
+    const keys = await plsSeedersOf(base)
+    if (!keys.length) continue
+    const now = Date.now()
+    const readyKeys = []
+    for (const seederKey of keys) {
+      if (now < (_plsTripsRetryAt.get(circleId + ':' + seederKey) || 0)) continue
+      if (!(await _localDb.get(PLS_LOCAL + seederKey).catch(() => null))?.value) continue
+      readyKeys.push(seederKey)
+    }
+    if (!readyKeys.length) continue
+    await refreshPeerTrips(circleId).catch(() => {})
+    const cores = [_tripSelfCores.get(circleId), ...(_tripPeerCores.get(circleId)?.values() ?? [])].filter((c) => c?.key)
+    const ids = [...new Set(cores.map((c) => b4a.toString(c.key, 'hex')))].sort()
+    if (!ids.length) continue
+    const bootstrap = b4a.toString(base.key, 'hex')
+    const id = bootstrap + '|' + ids.join(',')
+    await Promise.all(readyKeys.map(async (seederKey) => {
+      const mapKey = circleId + ':' + seederKey
+      if (_plsTrips.get(mapKey) === id) return
+      try {
+        await asker.ask(seederKey, { t: 'retain-cores', bootstrap, cores: ids, days: PLS_TRIPS_RETAIN_DAYS }, 10000)
+        if (_circleBases.get(circleId) !== base || _plsPeering !== peering) return
+        for (const core of cores) {
+          peering.addCoreBackground(core, { referrer: base.key, keys: [b4a.from(seederKey, 'hex')], pick: 1 })
+        }
+        _plsTrips.set(mapKey, id)
+        _plsTripsRetryAt.delete(mapKey)
+        mark('pls:trips', { circle: circleId.slice(0, 8), seeder: seederKey.slice(0, 8), cores: ids.length })
+      } catch (e) {
+        const waitMs = e?.message === 'seeder did not answer' ? PLS_POS_TIMEOUT_RETRY_MS : PLS_POS_RETRY_MS
+        _plsTripsRetryAt.set(mapKey, Date.now() + waitMs)
+        mark('pls:trips-failed', { circle: circleId.slice(0, 8), seeder: seederKey.slice(0, 8), answered: !!e?.answered, error: e?.message })
+      }
+    }))
+  }
+}
+
+function plsTrips () {
+  if (_plsTripsInFlight) return _plsTripsInFlight
+  _plsTripsInFlight = plsTripsAll().catch((e) => console.warn('[pls] trips failed:', e?.message)).finally(() => { _plsTripsInFlight = null })
+  return _plsTripsInFlight
+}
+
+// Ask every seeder listed in a circle to erase deleted trip block indices
+// immediately. Paired phones can clear any tracked trip core in their circle;
+// unpaired members sign with their own trip core writer key.
+async function plsClearTripBlocks (circleId, coreKeyHex, blockIndices, writerSecretKey = null) {
+  if (!_swarm || !Array.isArray(blockIndices) || !blockIndices.length) return
+  const base = _circleBases.get(circleId)
+  if (!base) return
+  const keys = await plsSeedersOf(base)
+  if (!keys.length) return
+  const bootstrap = b4a.toString(base.key, 'hex')
+  const keyPair = await plsKeyPair()
+  const asker = plsClient.createAsker({
+    dht: () => plsDht(),
+    keyPair,
+    openSocket: (k) => _plsPeering?.blindPeers?.get(k)?.socket || null
+  })
+  await Promise.all(keys.map(async (seederKey) => {
+    const cacheKey = circleId + ':' + seederKey + ':' + coreKeyHex
+    let done = _plsTripsCleared.get(cacheKey)
+    const pending = [...new Set(blockIndices.filter((i) => Number.isSafeInteger(i) && i >= 0 && !(done && done.has(i))))].sort((a, b) => a - b)
+    if (!pending.length) return
+    const isPaired = !!(await _localDb.get(PLS_LOCAL + seederKey).catch(() => null))?.value
+    const req = { t: 'clear-blocks', bootstrap, core: coreKeyHex, blocks: pending }
+    if (writerSecretKey) {
+      const sig = plsSignClearBlocks({ secretKey: writerSecretKey, seederKey, bootstrap, core: coreKeyHex, blocks: pending })
+      if (sig) req.sig = sig
+    } else if (!isPaired) {
+      return
+    }
+    try {
+      await asker.ask(seederKey, req, 10000)
+      if (!done) { done = new Set(); _plsTripsCleared.set(cacheKey, done) }
+      for (const idx of pending) done.add(idx)
+      mark('pls:trips-cleared', { circle: circleId.slice(0, 8), seeder: seederKey.slice(0, 8), blocks: pending.length })
+    } catch (e) {
+      mark('pls:trips-clear-failed', { circle: circleId.slice(0, 8), seeder: seederKey.slice(0, 8), answered: !!e?.answered, error: e?.message })
+    }
+  }))
+}
+
 // If a peer's position log stops advancing while another peer (such as a
 // seeder that only keeps its newest block) has a higher length, reopen it
 // fresh while keeping _lastKnownCache on screen until the new tip loads.
@@ -7050,7 +7169,12 @@ async function plsPullAll () {
         try {
           for (const w of (base.activeWriters || [])) if (w?.core?.update) await w.core.update().catch(() => {})
           await base.update()
-          for (const [id, b] of _circleBases) if (b === base) await refreshPeerLastKnown(id).catch(() => {})
+          for (const [id, b] of _circleBases) {
+            if (b === base) {
+              await refreshPeerLastKnown(id).catch(() => {})
+              await refreshPeerTrips(id).catch(() => {})
+            }
+          }
         } catch {}
       }
       await new Promise((r) => setTimeout(r, 1000))
@@ -7059,7 +7183,7 @@ async function plsPullAll () {
   }))
   // Only seeders this visit reached; an unreachable one would cost timeouts.
   await plsRetainAll(reached)
-  if (reached.size) plsPositions()
+  if (reached.size) { plsPositions(); plsTrips() }
 }
 
 function plsPull () {
