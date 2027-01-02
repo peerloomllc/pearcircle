@@ -1,4 +1,6 @@
-const { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, clampPlaceRadius, isUsablePosition, isUsablePlace, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M, MAX_PLACE_RADIUS_M, ACCURACY_CEILING_M, DWELL_FIXES } = require('../src/lib/geofence')
+const fs = require('fs')
+const path = require('path')
+const { haversineMeters, classify, isFixUsable, applyRegionEvent, shouldSuppressRegionEvent, selectNearestRegions, regionAppendDecision, clampPlaceRadius, isUsablePosition, isUsablePlace, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M, MAX_PLACE_RADIUS_M, ACCURACY_CEILING_M, DWELL_FIXES, REGION_GPS_FRESH_MS, REGION_BOUNCE_COOLDOWN_MS } = require('../src/lib/geofence')
 
 // Thread prev-classification + dwell through a sequence of fixes, exactly as
 // checkPlaceTransitions does. Each entry is [distance, accuracy?]; returns the
@@ -398,5 +400,124 @@ describe('isUsablePosition / isUsablePlace', () => {
   test('anything else is not', () => {
     for (const p of [null, undefined, 5, {}, { lat: 95, lon: 0 }, { lat: 0, lon: 181 }, { lat: '1', lon: 2 }, { lat: null, lon: 2 }, { lat: NaN, lon: 2 }]) expect(isUsablePosition(p)).toBe(false)
     for (const bad of [{ lat: 95 }, { lon: -200 }, { id: 5 }, { id: {} }, { radiusMeters: 0 }, { radiusMeters: -5 }, { radiusMeters: '100' }, { radiusMeters: MAX_PLACE_RADIUS_M + 1 }]) expect(isUsablePlace({ ...place, ...bad })).toBe(false)
+  })
+})
+
+describe('shouldSuppressRegionEvent (anti-bounce guard for OS proximity alerts)', () => {
+  const place = { lat: 37.7749, lon: -122.4194, radiusMeters: 300 }
+  const now = 1_800_000_000_000
+
+  test('suppresses spurious OS exit when recent clean GPS proves phone is squarely inside', () => {
+    const r = shouldSuppressRegionEvent({
+      kind: 'exit',
+      place,
+      lastGpsFix: { lat: place.lat, lon: place.lon, accuracy: 20, ts: now - 15_000 },
+      lastChangeTs: null,
+      now,
+    })
+    expect(r).toEqual({ suppress: true, reason: 'gps_contradicts' })
+  })
+
+  test('suppresses spurious OS enter when recent clean GPS proves phone is squarely outside', () => {
+    const r = shouldSuppressRegionEvent({
+      kind: 'enter',
+      place,
+      lastGpsFix: { lat: place.lat + 0.01, lon: place.lon, accuracy: 20, ts: now - 15_000 },
+      lastChangeTs: null,
+      now,
+    })
+    expect(r).toEqual({ suppress: true, reason: 'gps_contradicts' })
+  })
+
+  test('allows OS event when GPS fix is stale (sleeping background wake) or blurry', () => {
+    expect(shouldSuppressRegionEvent({
+      kind: 'exit',
+      place,
+      lastGpsFix: { lat: place.lat, lon: place.lon, accuracy: 15, ts: now - REGION_GPS_FRESH_MS - 1 },
+      lastChangeTs: null,
+      now,
+    })).toEqual({ suppress: false, reason: null })
+
+    expect(shouldSuppressRegionEvent({
+      kind: 'exit',
+      place,
+      lastGpsFix: { lat: place.lat, lon: place.lon, accuracy: ACCURACY_CEILING_M + 50, ts: now - 5_000 },
+      lastChangeTs: null,
+      now,
+    })).toEqual({ suppress: false, reason: null })
+  })
+
+  test('allows OS event when GPS fix is in the ambiguous edge band', () => {
+    // ~290m north of center with 30m accuracy: 290 + 30 > 300 (not squarely inside)
+    const r = shouldSuppressRegionEvent({
+      kind: 'exit',
+      place,
+      lastGpsFix: { lat: place.lat + 0.0026, lon: place.lon, accuracy: 30, ts: now - 5_000 },
+      lastChangeTs: null,
+      now,
+    })
+    expect(r).toEqual({ suppress: false, reason: null })
+  })
+
+  test('suppresses OS bounce flip inside 2-minute cooldown and allows after cooldown', () => {
+    expect(shouldSuppressRegionEvent({
+      kind: 'enter',
+      place,
+      lastGpsFix: null,
+      lastChangeTs: now - REGION_BOUNCE_COOLDOWN_MS + 1000,
+      now,
+    })).toEqual({ suppress: true, reason: 'cooldown' })
+
+    expect(shouldSuppressRegionEvent({
+      kind: 'enter',
+      place,
+      lastGpsFix: null,
+      lastChangeTs: now - REGION_BOUNCE_COOLDOWN_MS,
+      now,
+    })).toEqual({ suppress: false, reason: null })
+  })
+})
+
+describe('persisted transitionNotify:seen dedup across restarts', () => {
+  test('loadTransitionNotifyState and markTransitionNotified persist and cap keys across restart', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'bare.js'), 'utf8')
+    const start = src.indexOf('async function loadTransitionNotifyState ()')
+    const end = src.indexOf('async function loadTripNotifyState ()', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const snippet = src.slice(start, end)
+    const db = new Map()
+    const runSession = () => {
+      const set = new Set()
+      const env = {
+        _emittedTransitionKeys: set,
+        _EMITTED_TRANSITION_MAX: 1024,
+        _PERSISTED_TRANSITION_SEEN_MAX: 4,
+        _localDb: {
+          get: async (k) => (db.has(k) ? { value: db.get(k) } : null),
+          put: async (k, v) => { db.set(k, v) },
+        },
+        console,
+      }
+      const fns = new Function('env', `with (env) {\n${snippet}\nreturn { loadTransitionNotifyState, markTransitionNotified }\n}`)(env)
+      return { set, ...fns }
+    }
+
+    const s1 = runSession()
+    await s1.loadTransitionNotifyState()
+    for (let i = 1; i <= 6; i++) await s1.markTransitionNotified('transition:' + i + ':pk:place1')
+    expect(db.get('transitionNotify:seen').keys).toEqual([
+      'transition:3:pk:place1',
+      'transition:4:pk:place1',
+      'transition:5:pk:place1',
+      'transition:6:pk:place1',
+    ])
+
+    // Restarted session loads the persisted keys so recent alerts are not replayed.
+    const s2 = runSession()
+    await s2.loadTransitionNotifyState()
+    expect(s2.set.has('transition:6:pk:place1')).toBe(true)
+    expect(s2.set.has('transition:3:pk:place1')).toBe(true)
+    expect(s2.set.has('transition:1:pk:place1')).toBe(false)
   })
 })

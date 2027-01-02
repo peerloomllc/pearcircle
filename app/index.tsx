@@ -323,7 +323,9 @@ async function whoSeesUs(): Promise<string | null> {
 // but firing the OS notification once per circle is just noise. Dedup
 // on pubkey + kind + placeName within a short TTL collapses the burst.
 const NOTIF_DEDUP_TTL_MS = 10_000
+const TRANSITION_DEDUP_TTL_MS = 2 * 60 * 1000
 const _recentNotifications = new Map<string, number>()
+const _recentTransitionNotifications = new Map<string, number>()
 
 async function firePeerTripNotification(payload: any) {
   if (!payload) return
@@ -363,15 +365,15 @@ async function fireTransitionNotification(payload: any) {
   if (_ourPubkey && transition.pubkey === _ourPubkey) return
   if (_mutes.has(muteKey(circleId, transition.placeId))) return
   const dedupKey = transition.pubkey + ':' + transition.kind + ':' + placeName
-  const lastTs = _recentNotifications.get(dedupKey)
+  const lastTs = _recentTransitionNotifications.get(dedupKey)
   const now = Date.now()
-  if (lastTs != null && now - lastTs < NOTIF_DEDUP_TTL_MS) return
-  _recentNotifications.set(dedupKey, now)
+  if (lastTs != null && now - lastTs < TRANSITION_DEDUP_TTL_MS) return
+  _recentTransitionNotifications.set(dedupKey, now)
   // Opportunistic cleanup so the Map is bounded across long sessions.
   // Cheap; only runs when we're already on the firing path.
-  const cutoff = now - NOTIF_DEDUP_TTL_MS
-  for (const [k, ts] of _recentNotifications) {
-    if (ts < cutoff) _recentNotifications.delete(k)
+  const cutoff = now - TRANSITION_DEDUP_TTL_MS
+  for (const [k, ts] of _recentTransitionNotifications) {
+    if (ts < cutoff) _recentTransitionNotifications.delete(k)
   }
   const isArrival = transition.kind === 'enter'
   const verb = isArrival ? 'arrived at' : 'left'

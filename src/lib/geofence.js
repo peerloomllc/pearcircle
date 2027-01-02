@@ -238,4 +238,50 @@ function regionAppendDecision ({ sharing, writable } = {}) {
   return 'append'
 }
 
-module.exports = { haversineMeters, classify, isFixUsable, applyRegionEvent, selectNearestRegions, regionAppendDecision, clampPlaceRadius, isUsablePosition, isUsablePlace, EARTH_RADIUS_M, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M, MAX_PLACE_RADIUS_M, ACCURACY_CEILING_M, DWELL_FIXES }
+// Window in which a clean GPS fix is fresh enough to overrule a contradicting
+// OS proximity/region event (prevents wifi/cell bounce loops on GrapheneOS).
+const REGION_GPS_FRESH_MS = 60 * 1000
+
+// Minimum interval before an OS region event can flip the same Place again.
+// Real GPS fixes in checkPlaceTransitions still confirm genuine quick returns,
+// and sleeping background wakes stay unaffected because no recent flip happened.
+const REGION_BOUNCE_COOLDOWN_MS = 2 * 60 * 1000
+
+// Decide whether an OS-originated region enter/exit event should be ignored
+// because recent clean GPS clearly contradicts it or the same Place just
+// flipped moments ago. Pure.
+function shouldSuppressRegionEvent ({ kind, place, lastGpsFix, lastChangeTs, now } = {}) {
+  if (kind !== 'enter' && kind !== 'exit') return { suppress: false, reason: null }
+  const ts = typeof now === 'number' ? now : Date.now()
+  if (
+    lastGpsFix &&
+    isUsablePosition(lastGpsFix) &&
+    isFixUsable(lastGpsFix.accuracy) &&
+    Number.isFinite(lastGpsFix.ts) &&
+    ts - lastGpsFix.ts >= 0 &&
+    ts - lastGpsFix.ts <= REGION_GPS_FRESH_MS &&
+    place &&
+    isUsablePosition(place) &&
+    Number.isFinite(place.radiusMeters) &&
+    place.radiusMeters > 0
+  ) {
+    const dist = haversineMeters(lastGpsFix.lat, lastGpsFix.lon, place.lat, place.lon)
+    const acc = Number.isFinite(lastGpsFix.accuracy) && lastGpsFix.accuracy > 0 ? lastGpsFix.accuracy : 0
+    if (kind === 'exit' && dist + acc <= place.radiusMeters) {
+      return { suppress: true, reason: 'gps_contradicts' }
+    }
+    if (kind === 'enter' && dist - acc > place.radiusMeters) {
+      return { suppress: true, reason: 'gps_contradicts' }
+    }
+  }
+  if (
+    typeof lastChangeTs === 'number' &&
+    ts - lastChangeTs >= 0 &&
+    ts - lastChangeTs < REGION_BOUNCE_COOLDOWN_MS
+  ) {
+    return { suppress: true, reason: 'cooldown' }
+  }
+  return { suppress: false, reason: null }
+}
+
+module.exports = { haversineMeters, classify, isFixUsable, applyRegionEvent, shouldSuppressRegionEvent, selectNearestRegions, regionAppendDecision, clampPlaceRadius, isUsablePosition, isUsablePlace, EARTH_RADIUS_M, MIN_PLACE_RADIUS_M, OS_REGION_MIN_RADIUS_M, MAX_PLACE_RADIUS_M, ACCURACY_CEILING_M, DWELL_FIXES, REGION_GPS_FRESH_MS, REGION_BOUNCE_COOLDOWN_MS }
